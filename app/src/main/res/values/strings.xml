@@ -116,4 +116,11 @@
     <string name="nowbrief_loading">Loading your brief…</string>
     <string name="nowbrief_music_recommendation">Music for your mood</string>
     <string name="nowbrief_open_nowbrief">Open NowBrief</string>
+    <!-- One UI Home Screen Widgets -->
+    <string name="widget_now_brief_4x1_label">Now Brief (4×1)</string>
+    <string name="widget_now_brief_4x1_desc">Compact horizontal Now Brief banner with live weather and next highlight.</string>
+    <string name="widget_now_brief_2x2_label">Now Brief (2×2)</string>
+    <string name="widget_now_brief_2x2_desc">Square Now Brief card with dynamic time-of-day gradient and top insight.</string>
+    <string name="widget_now_brief_4x2_label">Now Brief (4×2)</string>
+    <string name="widget_now_brief_4x2_desc">Expanded Now Brief dashboard with live weather, top moment card, and refresh.</string>
 </resources>

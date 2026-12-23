@@ -23,6 +23,9 @@ class BootReceiver : BroadcastReceiver(), KoinComponent {
             return
         }
 
+        // Refresh all One UI Now Brief home screen widgets on boot
+        runCatching { com.kakao.taxi.widget.NowBriefWidgetUpdater.updateAll(context) }
+
         // 直接在 onReceive 中同步执行，避免协程导致 onReceive 返回后进程被杀
         // repository.isAutoStartServiceEnabled.value 是 StateFlow 同步读取，无需切线程
         val isAutoStart = repository.isAutoStartServiceEnabled.value

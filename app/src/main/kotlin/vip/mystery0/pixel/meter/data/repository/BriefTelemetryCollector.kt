@@ -221,8 +221,9 @@ class BriefTelemetryCollector(
                 when (event.eventType) {
                     UsageEvents.Event.ACTIVITY_RESUMED,
                     UsageEvents.Event.MOVE_TO_FOREGROUND -> {
-                        if (activePkg != null && activePkg != pkg && activeStartMs > 0L) {
-                            creditInterval(activePkg!!, activeStartMs, ts)
+                        val prev = activePkg
+                        if (prev != null && prev != pkg && activeStartMs > 0L) {
+                            creditInterval(prev, activeStartMs, ts)
                         }
                         activePkg = pkg
                         activeStartMs = ts
@@ -238,16 +239,18 @@ class BriefTelemetryCollector(
                     UsageEvents.Event.SCREEN_NON_INTERACTIVE,
                     UsageEvents.Event.KEYGUARD_SHOWN,
                     UsageEvents.Event.DEVICE_SHUTDOWN -> {
-                        if (activePkg != null && activeStartMs > 0L) {
-                            creditInterval(activePkg!!, activeStartMs, ts)
+                        val prev = activePkg
+                        if (prev != null && activeStartMs > 0L) {
+                            creditInterval(prev, activeStartMs, ts)
                             activePkg = null
                             activeStartMs = 0L
                         }
                     }
                 }
             }
-            if (activePkg != null && activeStartMs > 0L && now - activeStartMs < 30L * 60_000L) {
-                creditInterval(activePkg!!, activeStartMs, now)
+            val tailPkg = activePkg
+            if (tailPkg != null && activeStartMs > 0L && now - activeStartMs < 30L * 60_000L) {
+                creditInterval(tailPkg, activeStartMs, now)
             }
 
             val groupedToday = todayDurationsMs.entries

@@ -18,6 +18,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -237,7 +238,7 @@ class NowBriefRepository(
             val (summary, engineLabel) = generateOnDeviceBrief(weather, news, siSnap)
             val focus = generateDailyFocus(weather, siSnap)
 
-            _briefState.value = BriefState(
+            val newState = BriefState(
                 summary = summary.copy(focus = focus),
                 weather = weather,
                 news = news,
@@ -248,6 +249,12 @@ class NowBriefRepository(
                 isLoading = false,
                 lastUpdated = System.currentTimeMillis(),
             )
+            _briefState.value = newState
+            runCatching {
+                val enabledCats = dataStore.enabledBriefCategories.first()
+                com.kakao.taxi.widget.NowBriefWidgetCache.saveFromBriefState(context, newState, enabledCats)
+                com.kakao.taxi.widget.NowBriefWidgetUpdater.updateAll(context)
+            }
         } catch (e: Exception) {
             Log.e(TAG, "refreshAll error", e)
             _briefState.value = _briefState.value.copy(
