@@ -960,8 +960,8 @@ JSON keys: quote, musicTitle, musicArtist, musicMoodTags (array of 2 words), mus
         val rawMusic = if (songRaw.contains(" - ")) {
             val parts = songRaw.split(" - ", limit = 2)
             MusicRecommendation(
-                title = parts[0].trim(),
-                artist = parts[1].trim(),
+                title = parts[0].trim().trim('"', '\'', '“', '”', '*'),
+                artist = parts[1].trim().trim('"', '\'', '“', '”', '*'),
                 mood = timeOfDay.replaceFirstChar { it.uppercaseChar() },
                 reason = "Curated on-device for your $timeOfDay",
             )

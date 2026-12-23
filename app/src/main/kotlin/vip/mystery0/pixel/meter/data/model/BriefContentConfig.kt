@@ -62,6 +62,7 @@ data class CustomBriefCard(
 )
 
 data class AppScreenUsage(
+    val packageName: String = "",
     val appName: String,
     val minutes: Long,
 )

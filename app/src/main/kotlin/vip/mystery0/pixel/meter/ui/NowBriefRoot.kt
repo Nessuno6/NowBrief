@@ -447,10 +447,9 @@ fun NowBriefRoot(
                                         trackColor = OneUi.colors.surfaceContainer,
                                     )
                                 }
-                            } else if (isTablet) {
-                                // True Samsung Tablet 2-column balanced masonry inside the centered floating card!
-                                val leftCol = relevantCards.filterIndexed { i, _ -> i % 2 == 0 }
-                                val rightCol = relevantCards.filterIndexed { i, _ -> i % 2 == 1 }
+                            } else if (isTablet && relevantCards.size >= 2) {
+                                // Height-balanced 2-column greedy masonry so left & right columns never leave empty voids
+                                val (leftCol, rightCol) = balanceTabletColumns(relevantCards)
                                 item(key = "nb-tablet-masonry") {
                                     Row(
                                         Modifier.fillMaxWidth(),
@@ -470,9 +469,9 @@ fun NowBriefRoot(
                                     }
                                 }
                             } else {
-                                // Phone single-column feed: ONLY relevant cards for this exact moment!
+                                // Phone single-column feed (or single-card tablet sheet centered cleanly)
                                 items(relevantCards.size, key = { relevantCards[it].stableKey }) { idx ->
-                                    RelevantBriefBlock(relevantCards[idx], liveState, waterCups, isTablet = false, actions = cardActions)
+                                    RelevantBriefBlock(relevantCards[idx], liveState, waterCups, isTablet = isTablet, actions = cardActions)
                                 }
                             }
 
@@ -641,6 +640,41 @@ fun NowBriefRoot(
             }
         }
     }
+}
+
+private fun estimatedTabletCardHeight(card: com.kakao.taxi.data.RelevantBriefCard): Int = when (card) {
+    is com.kakao.taxi.data.RelevantBriefCard.News -> 390
+    is com.kakao.taxi.data.RelevantBriefCard.Weather -> 310
+    is com.kakao.taxi.data.RelevantBriefCard.DigitalWellbeing -> 260
+    is com.kakao.taxi.data.RelevantBriefCard.DeviceBatteries -> 210 + card.besDevices.size * 32
+    is com.kakao.taxi.data.RelevantBriefCard.Events -> if (card.events.size == 1) 110 else 160 + card.events.size * 42
+    is com.kakao.taxi.data.RelevantBriefCard.Gallery -> 240
+    is com.kakao.taxi.data.RelevantBriefCard.Sleep -> 200
+    is com.kakao.taxi.data.RelevantBriefCard.Energy -> 200
+    is com.kakao.taxi.data.RelevantBriefCard.YouTube -> 200
+    is com.kakao.taxi.data.RelevantBriefCard.Music -> 165
+    is com.kakao.taxi.data.RelevantBriefCard.NanoBanana -> 175
+    else -> 180
+}
+
+private fun balanceTabletColumns(
+    cards: List<com.kakao.taxi.data.RelevantBriefCard>,
+): Pair<List<com.kakao.taxi.data.RelevantBriefCard>, List<com.kakao.taxi.data.RelevantBriefCard>> {
+    val left = mutableListOf<com.kakao.taxi.data.RelevantBriefCard>()
+    val right = mutableListOf<com.kakao.taxi.data.RelevantBriefCard>()
+    var leftHeight = 0
+    var rightHeight = 0
+    cards.forEach { card ->
+        val h = estimatedTabletCardHeight(card)
+        if (leftHeight <= rightHeight) {
+            left.add(card)
+            leftHeight += h
+        } else {
+            right.add(card)
+            rightHeight += h
+        }
+    }
+    return left to right
 }
 
 private const val SPOTIFY_PACKAGE = "com.spotify.music"

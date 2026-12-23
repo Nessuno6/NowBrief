@@ -4,11 +4,13 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.ActivityManager
 import android.app.AppOpsManager
+import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
@@ -154,6 +156,7 @@ class BriefTelemetryCollector(
 
         return runCatching {
             val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+            val pm = context.packageManager
             val now = System.currentTimeMillis()
             val todayStart = Calendar.getInstance().apply {
                 set(Calendar.HOUR_OF_DAY, 0)
@@ -162,41 +165,108 @@ class BriefTelemetryCollector(
                 set(Calendar.MILLISECOND, 0)
             }.timeInMillis
 
-            val todayStats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, todayStart, now).orEmpty()
-            val pm = context.packageManager
-            val groupedToday = todayStats
-                .filter { it.totalTimeInForeground >= 60_000L && it.packageName != context.packageName }
-                .groupBy { it.packageName }
-                .mapValues { (_, list) -> list.sumOf { it.totalTimeInForeground } / 60_000L }
-                .entries
-                .sortedByDescending { it.value }
+            val homePackage = runCatching {
+                val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                pm.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+            }.getOrNull()
 
-            val totalMin = groupedToday.sumOf { it.value }
+            // Cache whether a package is a real user-launchable app (excludes One UI Home, SystemUI, android, IMEs)
+            val userAppCache = mutableMapOf<String, Boolean>()
+            fun isCountableUserApp(pkg: String): Boolean {
+                if (pkg.isBlank() || pkg == context.packageName || pkg == homePackage) return false
+                if (pkg in EXCLUDED_USAGE_PACKAGES) return false
+                return userAppCache.getOrPut(pkg) {
+                    pm.getLaunchIntentForPackage(pkg) != null
+                }
+            }
+
+            // Compute exact foreground milliseconds per package & per calendar day using UsageEvents
+            // (matches Samsung Digital Wellbeing; avoids INTERVAL_DAILY 24h cross-midnight inflation!)
+            val weekStart = Calendar.getInstance().apply {
+                timeInMillis = todayStart
+                add(Calendar.DAY_OF_YEAR, -6)
+            }.timeInMillis
+
+            val todayDurationsMs = mutableMapOf<String, Long>()
+            val dayTotalsMs = mutableMapOf<Int, Long>() // dayOfWeek -> total ms
+
+            val events = usm.queryEvents(weekStart, now)
+            val event = UsageEvents.Event()
+            var activePkg: String? = null
+            var activeStartMs = 0L
+
+            fun creditInterval(pkg: String, startMs: Long, endMs: Long) {
+                if (!isCountableUserApp(pkg)) return
+                val clampedStart = startMs.coerceAtLeast(weekStart)
+                val clampedEnd = endMs.coerceAtMost(now)
+                val dur = clampedEnd - clampedStart
+                // Ignore invalid or runaway stale intervals (> 4h without any pause/screen-off event)
+                if (dur <= 0L || dur > 4L * 3_600_000L) return
+
+                if (clampedEnd > todayStart) {
+                    val todayOverlap = clampedEnd - clampedStart.coerceAtLeast(todayStart)
+                    if (todayOverlap > 0L) {
+                        todayDurationsMs[pkg] = (todayDurationsMs[pkg] ?: 0L) + todayOverlap
+                    }
+                }
+                val dow = Calendar.getInstance().apply { timeInMillis = clampedStart }.get(Calendar.DAY_OF_WEEK)
+                dayTotalsMs[dow] = (dayTotalsMs[dow] ?: 0L) + dur
+            }
+
+            while (events != null && events.hasNextEvent()) {
+                events.getNextEvent(event)
+                val pkg = event.packageName.orEmpty()
+                val ts = event.timeStamp
+                @Suppress("DEPRECATION")
+                when (event.eventType) {
+                    UsageEvents.Event.ACTIVITY_RESUMED,
+                    UsageEvents.Event.MOVE_TO_FOREGROUND -> {
+                        if (activePkg != null && activePkg != pkg && activeStartMs > 0L) {
+                            creditInterval(activePkg!!, activeStartMs, ts)
+                        }
+                        activePkg = pkg
+                        activeStartMs = ts
+                    }
+                    UsageEvents.Event.ACTIVITY_PAUSED,
+                    UsageEvents.Event.MOVE_TO_BACKGROUND -> {
+                        if (activePkg == pkg && activeStartMs > 0L) {
+                            creditInterval(pkg, activeStartMs, ts)
+                            activePkg = null
+                            activeStartMs = 0L
+                        }
+                    }
+                    UsageEvents.Event.SCREEN_NON_INTERACTIVE,
+                    UsageEvents.Event.KEYGUARD_SHOWN,
+                    UsageEvents.Event.DEVICE_SHUTDOWN -> {
+                        if (activePkg != null && activeStartMs > 0L) {
+                            creditInterval(activePkg!!, activeStartMs, ts)
+                            activePkg = null
+                            activeStartMs = 0L
+                        }
+                    }
+                }
+            }
+            if (activePkg != null && activeStartMs > 0L && now - activeStartMs < 30L * 60_000L) {
+                creditInterval(activePkg!!, activeStartMs, now)
+            }
+
+            val groupedToday = todayDurationsMs.entries
+                .map { (pkg, ms) -> pkg to (ms / 60_000L) }
+                .filter { it.second >= 1L }
+                .sortedByDescending { it.second }
+
+            val totalMin = (todayDurationsMs.values.sum() / 60_000L)
             val youtubeMin = groupedToday
-                .filter { it.key.contains("youtube", ignoreCase = true) }
-                .sumOf { it.value }
+                .filter { it.first.contains("youtube", ignoreCase = true) }
+                .sumOf { it.second }
 
             val top = groupedToday.take(3).map { (pkg, mins) ->
                 val label = runCatching {
                     pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
                 }.getOrDefault(pkg.substringAfterLast('.'))
-                AppScreenUsage(label, mins)
+                AppScreenUsage(packageName = pkg, appName = label, minutes = mins)
             }
 
-            // Past 7 days Mon..Sun screen time buckets for Weekly Report
-            val weekStart = Calendar.getInstance().apply {
-                timeInMillis = todayStart
-                add(Calendar.DAY_OF_YEAR, -6)
-            }.timeInMillis
-            val weekStats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, weekStart, now).orEmpty()
-            val byDayOfWeek = mutableMapOf<Int, Long>()
-            weekStats.forEach { st ->
-                if (st.totalTimeInForeground < 60_000L || st.packageName == context.packageName) return@forEach
-                val ts = st.firstTimeStamp.takeIf { it > 0L } ?: st.lastTimeUsed
-                if (ts < weekStart) return@forEach
-                val dow = Calendar.getInstance().apply { timeInMillis = ts }.get(Calendar.DAY_OF_WEEK)
-                byDayOfWeek[dow] = (byDayOfWeek[dow] ?: 0L) + (st.totalTimeInForeground / 60_000L)
-            }
             val monToSunOrder = listOf(
                 Calendar.MONDAY to "M",
                 Calendar.TUESDAY to "T",
@@ -207,7 +277,7 @@ class BriefTelemetryCollector(
                 Calendar.SUNDAY to "S",
             )
             val weeklyBars = monToSunOrder.map { (dow, letter) ->
-                DailyScreenMinutes(letter, (byDayOfWeek[dow] ?: 0L).coerceAtMost(960L))
+                DailyScreenMinutes(letter, ((dayTotalsMs[dow] ?: 0L) / 60_000L).coerceAtMost(960L))
             }
             val activeDays = weeklyBars.count { it.minutes > 0L }.coerceAtLeast(1)
             val weeklyAvg = weeklyBars.sumOf { it.minutes } / activeDays
@@ -394,6 +464,19 @@ class BriefTelemetryCollector(
     }
 
     companion object {
+        private val EXCLUDED_USAGE_PACKAGES = setOf(
+            "android",
+            "com.android.systemui",
+            "com.sec.android.app.launcher",
+            "com.google.android.apps.nexuslauncher",
+            "com.samsung.android.app.aodservice",
+            "com.samsung.android.honeyboard",
+            "com.google.android.inputmethod.latin",
+            "com.android.permissioncontroller",
+            "com.google.android.permissioncontroller",
+            "com.samsung.android.incallui",
+            "com.android.settings.intelligence",
+        )
         private val MESSAGE_KEYWORDS = listOf("whatsapp", "telegram", "messages", "sms", "signal", "messenger", "discord", "slack", "chat", "dm")
         private val COMM_KEYWORDS = listOf("missed call", "call", "gmail", "email", "mail", "outlook", "phone", "voicemail", "contact")
         private val SMARTHOME_KEYWORDS = listOf(

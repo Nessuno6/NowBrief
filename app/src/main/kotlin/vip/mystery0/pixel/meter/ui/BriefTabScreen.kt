@@ -43,6 +43,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -537,30 +539,28 @@ private fun BesAndWearableBatteriesCard(
     }
 }
 
-// ─── DIGITAL WELLBEING BAR CHART CARD (Daily OR Weekly Mon–Sun report!) ──
+// ─── DIGITAL WELLBEING CARD (Samsung Donut + Real App Icons, OR Weekly Mon–Sun Bars!) ──
 @Composable
 private fun DigitalWellbeingBarCard(
     snapshot: com.kakao.taxi.data.model.DigitalWellbeingSnapshot,
     isWeeklyReport: Boolean = false,
 ) {
     val c = OneUi.colors
+    val context = LocalContext.current
     val minsToShow = if (isWeeklyReport) snapshot.weeklyDailyAverageMinutes else snapshot.totalMinutesToday
     val h = minsToShow / 60
     val m = minsToShow % 60
     val totalStr = if (h > 0) "$h h $m m" else "$m m"
+    val sliceColors = remember { listOf(Color(0xFF387AFF), Color(0xFF28B5C9), Color(0xFF4CC965)) }
+    val otherColor = if (c.isDark) Color(0xFF4A4E5A) else Color(0xFFA0A5B0)
 
     FrostedBriefCard {
-        Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(totalStr, style = OneUi.type.hero.copy(fontSize = 26.sp, lineHeight = 30.sp), color = c.onSurface)
-            Text(
-                if (isWeeklyReport) "Daily average screen time" else "Screen time today",
-                style = OneUi.type.caption,
-                color = c.onSurfaceVariant,
-            )
-
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (isWeeklyReport && snapshot.weeklyBars.isNotEmpty()) {
+                Text(totalStr, style = OneUi.type.hero.copy(fontSize = 26.sp, lineHeight = 30.sp), color = c.onSurface)
+                Text("Daily average screen time", style = OneUi.type.caption, color = c.onSurfaceVariant)
                 val maxMin = snapshot.weeklyBars.maxOf { it.minutes }.coerceAtLeast(60L).toFloat()
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(2.dp))
                 Row(
                     Modifier.fillMaxWidth().height(92.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -573,7 +573,7 @@ private fun DigitalWellbeingBarCard(
                                 Modifier
                                     .width(12.dp)
                                     .height((64.dp * frac))
-                                    .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 4.dp, bottomEnd = 4.dp))
+                                    .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 4.dp, bottomEnd = 4.dp))
                                     .background(if (day.minutes > 0L) c.accent else c.surfaceContainer)
                             )
                             Spacer(Modifier.height(6.dp))
@@ -581,26 +581,99 @@ private fun DigitalWellbeingBarCard(
                         }
                     }
                 }
-            } else if (snapshot.topApps.isNotEmpty()) {
-                val maxMin = snapshot.topApps.maxOf { it.minutes }.coerceAtLeast(1L).toFloat()
-                Spacer(Modifier.height(4.dp))
+            } else {
+                // Exact Samsung Digital Wellbeing daily layout: total + Donut ring + Top 3 real apps
                 Row(
-                    Modifier.fillMaxWidth().height(84.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.Bottom,
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    snapshot.topApps.forEach { app ->
-                        val frac = (app.minutes / maxMin).coerceIn(0.18f, 1f)
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Bottom) {
-                            Box(
-                                Modifier
-                                    .width(14.dp)
-                                    .height((56.dp * frac))
-                                    .clip(RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp, bottomStart = 4.dp, bottomEnd = 4.dp))
-                                    .background(c.accent)
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Text(app.appName.take(9), style = OneUi.type.caption, color = c.onSurfaceVariant, maxLines = 1)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Screen time today", style = OneUi.type.caption, color = c.onSurfaceVariant)
+                        Text(totalStr, style = OneUi.type.hero.copy(fontSize = 30.sp, lineHeight = 34.sp), color = c.onSurface)
+                    }
+                    if (snapshot.totalMinutesToday > 0L) {
+                        val totalF = snapshot.totalMinutesToday.toFloat().coerceAtLeast(1f)
+                        val slices = buildList {
+                            var used = 0f
+                            snapshot.topApps.take(3).forEachIndexed { idx, app ->
+                                val sweep = (app.minutes / totalF * 360f).coerceIn(8f, 360f - used)
+                                add(sliceColors[idx % sliceColors.size] to sweep)
+                                used += sweep
+                            }
+                            if (360f - used > 4f) {
+                                add(otherColor to (360f - used))
+                            }
+                        }
+                        Canvas(Modifier.size(74.dp)) {
+                            val strokeW = 14.dp.toPx()
+                            val inset = strokeW / 2f
+                            val arcSize = Size(size.width - strokeW, size.height - strokeW)
+                            var startAngle = -90f
+                            slices.forEach { (col, sweep) ->
+                                drawArc(
+                                    color = col,
+                                    startAngle = startAngle,
+                                    sweepAngle = sweep,
+                                    useCenter = false,
+                                    topLeft = Offset(inset, inset),
+                                    size = arcSize,
+                                    style = Stroke(width = strokeW),
+                                )
+                                startAngle += sweep
+                            }
+                        }
+                    }
+                }
+
+                if (snapshot.topApps.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        snapshot.topApps.take(3).forEachIndexed { idx, app ->
+                            val iconBmp = remember(app.packageName) {
+                                if (app.packageName.isBlank()) null
+                                else runCatching {
+                                    context.packageManager.getApplicationIcon(app.packageName).toBitmap(64, 64)
+                                }.getOrNull()
+                            }
+                            val durStr = if (app.minutes >= 60L) {
+                                "${app.minutes / 60} h ${app.minutes % 60} m"
+                            } else {
+                                "${app.minutes} m"
+                            }
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(
+                                    Modifier
+                                        .width(3.5.dp)
+                                        .height(18.dp)
+                                        .clip(CircleShape)
+                                        .background(sliceColors[idx % sliceColors.size])
+                                )
+                                if (iconBmp != null) {
+                                    Image(
+                                        bitmap = iconBmp.asImageBitmap(),
+                                        contentDescription = app.appName,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.size(22.dp).clip(RoundedCornerShape(8.dp)),
+                                    )
+                                }
+                                Text(
+                                    text = app.appName,
+                                    style = OneUi.type.body.copy(fontWeight = FontWeight.Medium),
+                                    color = c.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = durStr,
+                                    style = OneUi.type.body.copy(fontWeight = FontWeight.SemiBold),
+                                    color = c.onSurface,
+                                )
+                            }
                         }
                     }
                 }
@@ -1228,7 +1301,6 @@ private fun SpotifyMusicBriefCard(
     val c = OneUi.colors
     val music = state.summary.music ?: return
     val albumArt = rememberRemoteBitmap(music.thumbnailUrl)
-    val checkedSteps = remember { mutableStateMapOf<Int, Boolean>() }
 
     FrostedBriefCard(onClick = { onOpenSpotify(music) }) {
         Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1284,26 +1356,6 @@ private fun SpotifyMusicBriefCard(
                         color = Color(0xFF1DB954),
                         maxLines = 1,
                     )
-                }
-            }
-
-            val focus = state.summary.focus
-            if (focus != null && focus.goal.isNotBlank()) {
-                HorizontalDivider(thickness = 0.5.dp, color = c.divider)
-                Text("Today's focus", style = OneUi.type.caption.copy(fontWeight = FontWeight.SemiBold), color = c.accent)
-                Text(focus.goal, style = OneUi.type.body.copy(fontWeight = FontWeight.SemiBold), color = c.onSurface)
-                focus.steps.split(".").map { it.trim() }.filter { it.isNotBlank() }.forEachIndexed { idx, step ->
-                    val done = checkedSteps[idx] == true
-                    Row(
-                        Modifier.fillMaxWidth().clip(OneUiShapes.TileSmall).recoilClickable(RecoilKind.List, OneUiShapes.TileSmall) { checkedSteps[idx] = !done }.padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Box(Modifier.size(20.dp).clip(CircleShape).background(if (done) c.positive else c.surfaceContainer), contentAlignment = Alignment.Center) {
-                            if (done) Icon(painterResource(R.drawable.nb_ic_check), null, tint = OneUiGray.G01, modifier = Modifier.size(13.dp))
-                        }
-                        Text(step, style = OneUi.type.listSecondary.copy(textDecoration = if (done) TextDecoration.LineThrough else TextDecoration.None), color = if (done) c.onSurfaceTertiary else c.onSurfaceVariant)
-                    }
                 }
             }
         }
