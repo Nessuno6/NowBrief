@@ -4,8 +4,15 @@ import com.kakao.taxi.ai.AiCoreStatus
 
 data class WeatherData(
     val condition: String = "Clear",
+    val weatherCode: Int = 0,
     val temperature: Double = 0.0,
     val feelsLike: Double = 0.0,
+    val highTemp: Double = 0.0,
+    val lowTemp: Double = 0.0,
+    val yesterdayHighTemp: Double? = null,
+    val tomorrowCondition: String = "",
+    val tomorrowHighTemp: Double? = null,
+    val tomorrowLowTemp: Double? = null,
     val humidity: Int = 0,
     val windSpeed: Double = 0.0,
     val cityName: String = "Unknown",
@@ -15,8 +22,8 @@ data class WeatherData(
     val rainChance: Int = 0,
     val sunrise: String = "6:00 AM",
     val sunset: String = "6:00 PM",
-    val airQualityIndex: Int = 0,       // AQI from Open-Meteo European AQI
-    val airQualityLabel: String = "",   // "Good" / "Fair" / "Poor" / "Very Poor"
+    val airQualityIndex: Int = 0,
+    val airQualityLabel: String = "",
     val airQualityEmoji: String = "🟢"
 )
 
@@ -107,6 +114,7 @@ data class BriefState(
     val weather: WeatherData = WeatherData(),
     val news: List<NewsArticle> = emptyList(),
     val siSnapshot: SystemIntelligenceSnapshot = SystemIntelligenceSnapshot(),
+    val telemetry: BriefExtendedTelemetry = BriefExtendedTelemetry(),
     val aiCoreStatus: AiCoreStatus = AiCoreStatus(),
     val aiEngineLabel: String = "On-Device AICore",
     val isLoading: Boolean = false,

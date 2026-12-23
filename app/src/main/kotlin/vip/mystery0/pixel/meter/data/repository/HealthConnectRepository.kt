@@ -143,6 +143,12 @@ class HealthConnectRepository(private val context: Context) {
 
     // ── Sleep — data classes ──────────────────────────────────────────────────
 
+    data class SleepStageSegment(
+        val stage: Int, // 0=awake, 1=rem, 2=light, 3=deep
+        val startFraction: Float,
+        val endFraction: Float,
+    )
+
     data class SleepStageBreakdown(
         val totalMinutes:  Long,
         val actualMinutes: Long,
@@ -153,7 +159,8 @@ class HealthConnectRepository(private val context: Context) {
         val efficiency:    Int,
         val sessionStart:  Instant?,
         val sessionEnd:    Instant?,
-        val hasStageData:  Boolean
+        val hasStageData:  Boolean,
+        val segments:      List<SleepStageSegment> = emptyList(),
     )
 
     enum class SleepDisplayMode { YESTERDAY_NIGHT, TODAY_NAP }
@@ -172,19 +179,25 @@ class HealthConnectRepository(private val context: Context) {
         if (s.stages.isEmpty())
             return SleepStageBreakdown(bed, bed, 0L, 0L, 0L, 0L, 100, s.startTime, s.endTime, false)
         var actual = 0L; var deep = 0L; var rem = 0L; var light = 0L; var awak = 0L
-        for (st in s.stages) {
+        val totalSec = Duration.between(s.startTime, s.endTime).seconds.coerceAtLeast(1L).toFloat()
+        val segs = mutableListOf<SleepStageSegment>()
+        for (st in s.stages.sortedBy { it.startTime }) {
             val m = Duration.between(st.startTime, st.endTime).toMinutes()
-            when (st.stage) {
-                SleepSessionRecord.STAGE_TYPE_DEEP       -> { deep  += m; actual += m }
-                SleepSessionRecord.STAGE_TYPE_REM        -> { rem   += m; actual += m }
-                SleepSessionRecord.STAGE_TYPE_LIGHT      -> { light += m; actual += m }
-                SleepSessionRecord.STAGE_TYPE_SLEEPING   -> {              actual += m }
+            val mapped = when (st.stage) {
+                SleepSessionRecord.STAGE_TYPE_DEEP       -> { deep  += m; actual += m; 3 }
+                SleepSessionRecord.STAGE_TYPE_REM        -> { rem   += m; actual += m; 1 }
+                SleepSessionRecord.STAGE_TYPE_LIGHT      -> { light += m; actual += m; 2 }
+                SleepSessionRecord.STAGE_TYPE_SLEEPING   -> {              actual += m; 2 }
                 SleepSessionRecord.STAGE_TYPE_AWAKE,
-                SleepSessionRecord.STAGE_TYPE_OUT_OF_BED -> { awak  += m }
+                SleepSessionRecord.STAGE_TYPE_OUT_OF_BED -> { awak  += m; 0 }
+                else                                     -> 2
             }
+            val sf = (Duration.between(s.startTime, st.startTime).seconds / totalSec).coerceIn(0f, 1f)
+            val ef = (Duration.between(s.startTime, st.endTime).seconds / totalSec).coerceIn(sf, 1f)
+            segs.add(SleepStageSegment(mapped, sf, ef))
         }
         val eff = if (bed > 0) ((actual * 100) / bed).toInt().coerceIn(0, 100) else 0
-        return SleepStageBreakdown(bed, actual, deep, rem, light, awak, eff, s.startTime, s.endTime, true)
+        return SleepStageBreakdown(bed, actual, deep, rem, light, awak, eff, s.startTime, s.endTime, true, segs)
     }
 
     /** Merge sessions whose gap ≤ 30 min into chains; return the chain with most actual sleep. */
@@ -206,7 +219,8 @@ class HealthConnectRepository(private val context: Context) {
             val eff = if (total > 0) ((act * 100) / total).toInt().coerceIn(0, 100) else 0
             SleepStageBreakdown(total, act, parts.sumOf { it.deepMinutes }, parts.sumOf { it.remMinutes },
                 parts.sumOf { it.lightMinutes }, parts.sumOf { it.awakMinutes }, eff,
-                first, last, parts.any { it.hasStageData })
+                first, last, parts.any { it.hasStageData },
+                parts.firstOrNull { it.segments.isNotEmpty() }?.segments.orEmpty())
         }.maxByOrNull { it.actualMinutes }
     }
 
@@ -220,7 +234,8 @@ class HealthConnectRepository(private val context: Context) {
         return SleepStageBreakdown(total, act, parts.sumOf { it.deepMinutes }, parts.sumOf { it.remMinutes },
             parts.sumOf { it.lightMinutes }, parts.sumOf { it.awakMinutes }, eff,
             start ?: parts.first().sessionStart, end ?: parts.last().sessionEnd,
-            parts.any { it.hasStageData })
+            parts.any { it.hasStageData },
+            parts.firstOrNull { it.segments.isNotEmpty() }?.segments.orEmpty())
     }
 
     // ── Sleep — main read ─────────────────────────────────────────────────────

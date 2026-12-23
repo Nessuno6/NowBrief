@@ -7,6 +7,7 @@ import android.os.PowerManager
 import org.koin.android.ext.koin.androidContext
 import org.koin.dsl.module
 import com.kakao.taxi.ai.AiCoreBriefEngine
+import com.kakao.taxi.data.repository.BriefTelemetryCollector
 import com.kakao.taxi.data.repository.DataStoreRepository
 import com.kakao.taxi.data.repository.NetworkRepository
 import com.kakao.taxi.data.repository.HealthConnectRepository
@@ -26,8 +27,9 @@ val appModule = module {
 
     single { AiCoreBriefEngine() }
     single { SystemIntelligenceClient(androidContext()) }
+    single { BriefTelemetryCollector(androidContext(), get()) }
     single { NetworkRepository(get(), get()) }
-    single { NowBriefRepository(androidContext(), get(), get(), get()) }
+    single { NowBriefRepository(androidContext(), get(), get(), get(), get()) }
     single { HealthConnectRepository(androidContext()) }
 
     factory { NotificationHelper(androidContext()) }

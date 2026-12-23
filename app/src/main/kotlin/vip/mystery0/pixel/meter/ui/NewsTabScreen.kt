@@ -1,0 +1,136 @@
+package com.kakao.taxi.ui
+
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.kakao.taxi.data.model.NewsArticle
+import com.kakao.taxi.oneui.OneUi
+import com.kakao.taxi.oneui.OneUiCapsuleButton
+import com.kakao.taxi.oneui.OneUiCardGroup
+import com.kakao.taxi.oneui.OneUiChip
+import com.kakao.taxi.oneui.OneUiShapes
+import com.kakao.taxi.oneui.RecoilKind
+import com.kakao.taxi.oneui.recoilClickable
+
+fun LazyListScope.newsTabContent(
+    articles: List<NewsArticle>,
+    selectedCategory: String,
+    onSelectCategory: (String) -> Unit,
+    isWide: Boolean,
+    onOpenArticle: (NewsArticle) -> Unit,
+    onRefresh: () -> Unit,
+) {
+    val categories = listOf("All") + articles.map { it.category }.filter { it.isNotBlank() }.distinct()
+    val filtered = if (selectedCategory == "All") articles else articles.filter { it.category.equals(selectedCategory, ignoreCase = true) }
+
+    item(key = "news-chips") {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(bottom = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            categories.forEach { cat ->
+                OneUiChip(
+                    text = cat,
+                    selected = cat == selectedCategory,
+                    onClick = { onSelectCategory(cat) },
+                )
+            }
+        }
+    }
+
+    if (filtered.isEmpty()) {
+        item(key = "news-empty") {
+            OneUiCardGroup(Modifier.padding(bottom = 12.dp)) {
+                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("No headlines yet", style = OneUi.type.sectionHeader, color = OneUi.colors.onSurface)
+                    Text("Pulling open RSS feeds without API keys. Tap refresh to retry.", style = OneUi.type.body, color = OneUi.colors.onSurfaceVariant)
+                    OneUiCapsuleButton("Refresh", onClick = onRefresh)
+                }
+            }
+        }
+        return
+    }
+
+    if (isWide) {
+        val pairs = filtered.chunked(2)
+        items(pairs.size, key = { "news-pair-$it" }) { idx ->
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                pairs[idx].forEach { article ->
+                    NewsArticleCard(
+                        article = article,
+                        onClick = { onOpenArticle(article) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (pairs[idx].size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+    } else {
+        items(filtered.size, key = { "news-${filtered[it].title.hashCode()}-$it" }) { idx ->
+            NewsArticleCard(
+                article = filtered[idx],
+                onClick = { onOpenArticle(filtered[idx]) },
+                modifier = Modifier.padding(bottom = 10.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun NewsArticleCard(
+    article: NewsArticle,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = OneUi.colors
+    OneUiCardGroup(
+        modifier.recoilClickable(RecoilKind.Card, OneUiShapes.Card, enabled = article.url.isNotBlank(), onClick = onClick)
+    ) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(article.category, style = OneUi.type.caption.copy(fontWeight = FontWeight.SemiBold), color = c.accent)
+                Text(
+                    listOf(article.source, article.publishedAt).filter { it.isNotBlank() }.joinToString(" · "),
+                    style = OneUi.type.caption,
+                    color = c.onSurfaceTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                article.title,
+                style = OneUi.type.listPrimary.copy(fontWeight = FontWeight.Medium),
+                color = c.onSurface,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (article.description.isNotBlank()) {
+                Text(
+                    article.description,
+                    style = OneUi.type.listSecondary,
+                    color = c.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}

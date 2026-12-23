@@ -71,6 +71,20 @@ class SettingsViewModel(
     }
 
     val healthSourceMode = dataStoreRepo.healthSourceMode
+    val enabledBriefCategories = dataStoreRepo.enabledBriefCategories
+    val customBriefCards = dataStoreRepo.customBriefCards
+
+    fun setBriefCategoryEnabled(key: String, enabled: Boolean) {
+        viewModelScope.launch { dataStoreRepo.setBriefCategoryEnabled(key, enabled) }
+    }
+
+    fun addCustomBriefCard(title: String, leadText: String, body: String) {
+        viewModelScope.launch { dataStoreRepo.addCustomBriefCard(title, leadText, body) }
+    }
+
+    fun deleteCustomBriefCard(id: String) {
+        viewModelScope.launch { dataStoreRepo.deleteCustomBriefCard(id) }
+    }
 
     fun setHealthSourceMode(mode: String) {
         viewModelScope.launch { dataStoreRepo.setHealthSourceMode(mode) }

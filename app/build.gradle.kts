@@ -24,8 +24,8 @@ android {
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
         // Overwritten by CI when building from a vX.Y tag
-        versionCode = 44
-        versionName = "3.2.0"
+        versionCode = 45
+        versionName = "3.3.0"
 
         buildConfigField("String", "GITHUB_OWNER", "\"Nessuno6\"")
         buildConfigField("String", "GITHUB_REPO", "\"NowBrief\"")
@@ -99,6 +99,9 @@ dependencies {
     implementation(libs.kyant.backdrop)              // Compose: io.github.kyant0:backdrop
     implementation(libs.kyant.shapes)                 // Compose: io.github.kyant0:shapes (provides com.kyant.shapes.Capsule)
     implementation(libs.qmdeve.liquidglass.core)      // View/XML: com.qmdeve.liquidglass:core (Android 13+, degrades gracefully below)
+
+    // One UI 9 frosted glass blur (Haze)
+    implementation(libs.haze)
 
     // On-device AI via Android AICore (ML Kit GenAI Prompt API — Gemini Nano, zero API keys)
     implementation(libs.mlkit.genai.prompt)

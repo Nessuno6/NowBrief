@@ -9,7 +9,12 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.kakao.taxi.data.model.BriefCategory
+import com.kakao.taxi.data.model.CustomBriefCard
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -109,6 +114,10 @@ class DataStoreRepository(private val dataStore: DataStore<Preferences>) {
 
         // Stealth mode — app icon hidden from launcher, accessed via QS tile
         val KEY_STEALTH_MODE = booleanPreferencesKey("key_stealth_mode")
+
+        // Samsung Now Brief "Content to include" categories + Custom cards
+        val KEY_DISABLED_BRIEF_CATEGORIES = stringSetPreferencesKey("key_disabled_brief_categories")
+        val KEY_CUSTOM_BRIEF_CARDS = stringPreferencesKey("key_custom_brief_cards")
     }
 
     val isLiveUpdateEnabled: Flow<Boolean> = dataStore.data
@@ -784,5 +793,79 @@ class DataStoreRepository(private val dataStore: DataStore<Preferences>) {
 
     suspend fun setStealthModeEnabled(enabled: Boolean) {
         dataStore.edit { p -> p[KEY_STEALTH_MODE] = enabled }
+    }
+
+    // ── Content to include (all 17 categories enabled by default) ─────────
+
+    val enabledBriefCategories: Flow<Set<String>> = dataStore.data.map { prefs ->
+        val disabled = prefs[KEY_DISABLED_BRIEF_CATEGORIES].orEmpty()
+        BriefCategory.defaultEnabledKeys - disabled
+    }
+
+    suspend fun setBriefCategoryEnabled(categoryKey: String, enabled: Boolean) {
+        dataStore.edit { p ->
+            val currentDisabled = p[KEY_DISABLED_BRIEF_CATEGORIES].orEmpty().toMutableSet()
+            if (enabled) currentDisabled.remove(categoryKey) else currentDisabled.add(categoryKey)
+            p[KEY_DISABLED_BRIEF_CATEGORIES] = currentDisabled
+        }
+    }
+
+    val customBriefCards: Flow<List<CustomBriefCard>> = dataStore.data.map { prefs ->
+        parseCustomCards(prefs[KEY_CUSTOM_BRIEF_CARDS].orEmpty())
+    }
+
+    suspend fun addCustomBriefCard(title: String, leadText: String, body: String) {
+        dataStore.edit { p ->
+            val existing = parseCustomCards(p[KEY_CUSTOM_BRIEF_CARDS].orEmpty()).toMutableList()
+            existing.add(
+                CustomBriefCard(
+                    id = "custom-${System.currentTimeMillis()}",
+                    title = title.trim(),
+                    leadText = leadText.trim().ifBlank { "Your custom brief note." },
+                    body = body.trim(),
+                )
+            )
+            p[KEY_CUSTOM_BRIEF_CARDS] = serializeCustomCards(existing)
+        }
+    }
+
+    suspend fun deleteCustomBriefCard(id: String) {
+        dataStore.edit { p ->
+            val updated = parseCustomCards(p[KEY_CUSTOM_BRIEF_CARDS].orEmpty()).filterNot { it.id == id }
+            p[KEY_CUSTOM_BRIEF_CARDS] = serializeCustomCards(updated)
+        }
+    }
+
+    private fun parseCustomCards(raw: String): List<CustomBriefCard> {
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val title = o.optString("title", "").trim()
+                if (title.isBlank()) return@mapNotNull null
+                CustomBriefCard(
+                    id = o.optString("id", "c-$i"),
+                    title = title,
+                    leadText = o.optString("leadText", "Your custom brief note."),
+                    body = o.optString("body", ""),
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun serializeCustomCards(cards: List<CustomBriefCard>): String {
+        val arr = JSONArray()
+        cards.forEach { c ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", c.id)
+                    put("title", c.title)
+                    put("leadText", c.leadText)
+                    put("body", c.body)
+                }
+            )
+        }
+        return arr.toString()
     }
 }

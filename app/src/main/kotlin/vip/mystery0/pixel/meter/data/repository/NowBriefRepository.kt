@@ -33,6 +33,7 @@ class NowBriefRepository(
     private val dataStore: DataStoreRepository,
     private val aiCoreEngine: AiCoreBriefEngine,
     private val siClient: SystemIntelligenceClient,
+    private val telemetryCollector: BriefTelemetryCollector,
 ) {
     companion object {
         private const val TAG = "NowBriefRepository"
@@ -232,6 +233,7 @@ class NowBriefRepository(
                 Quad(w, newsJob.await(), siJob.await(), aiStatusJob.await())
             }
 
+            val telemetry = telemetryCollector.collect(siSnap, weather)
             val (summary, engineLabel) = generateOnDeviceBrief(weather, news, siSnap)
             val focus = generateDailyFocus(weather, siSnap)
 
@@ -240,6 +242,7 @@ class NowBriefRepository(
                 weather = weather,
                 news = news,
                 siSnapshot = siSnap,
+                telemetry = telemetry,
                 aiCoreStatus = aiCoreEngine.status.value,
                 aiEngineLabel = engineLabel,
                 isLoading = false,
@@ -583,11 +586,31 @@ JSON keys: quote, musicTitle, musicArtist, musicMoodTags (array of 2 words), mus
                 "latitude=$lat&longitude=$lon" +
                 "&current=temperature_2m,relative_humidity_2m,apparent_temperature," +
                 "weather_code,wind_speed_10m,precipitation_probability,uv_index,visibility" +
-                "&daily=sunrise,sunset&timezone=auto&forecast_days=1"
+                "&daily=sunrise,sunset,temperature_2m_max,temperature_2m_min,weather_code" +
+                "&timezone=auto&past_days=1&forecast_days=2"
             val json = JSONObject(httpGet(url))
             val current = json.getJSONObject("current")
             val daily = json.getJSONObject("daily")
-            val (condition, icon) = wmoToCondition(current.getInt("weather_code"))
+            val weatherCode = current.getInt("weather_code")
+            val (condition, icon) = wmoToCondition(weatherCode)
+
+            // With past_days=1 & forecast_days=2: index 0 = yesterday, index 1 = today, index 2 = tomorrow
+            val maxArr = daily.optJSONArray("temperature_2m_max")
+            val minArr = daily.optJSONArray("temperature_2m_min")
+            val codeArr = daily.optJSONArray("weather_code")
+            val sunriseArr = daily.optJSONArray("sunrise")
+            val sunsetArr = daily.optJSONArray("sunset")
+            val todayIdx = if ((maxArr?.length() ?: 0) >= 2) 1 else 0
+            val tomorrowIdx = todayIdx + 1
+
+            val todayHigh = maxArr?.optDouble(todayIdx, current.getDouble("temperature_2m")) ?: current.getDouble("temperature_2m")
+            val todayLow = minArr?.optDouble(todayIdx, current.getDouble("temperature_2m") - 4.0) ?: (current.getDouble("temperature_2m") - 4.0)
+            val yesterdayHigh = if (todayIdx == 1 && maxArr != null && !maxArr.isNull(0)) maxArr.optDouble(0) else null
+            val tomorrowHigh = if (maxArr != null && maxArr.length() > tomorrowIdx && !maxArr.isNull(tomorrowIdx)) maxArr.optDouble(tomorrowIdx) else null
+            val tomorrowLow = if (minArr != null && minArr.length() > tomorrowIdx && !minArr.isNull(tomorrowIdx)) minArr.optDouble(tomorrowIdx) else null
+            val tomorrowCond = if (codeArr != null && codeArr.length() > tomorrowIdx && !codeArr.isNull(tomorrowIdx)) {
+                wmoToCondition(codeArr.optInt(tomorrowIdx, 0)).first
+            } else ""
 
             var aqiValue = 0
             var aqiLabel = ""
@@ -613,8 +636,15 @@ JSON keys: quote, musicTitle, musicArtist, musicMoodTags (array of 2 words), mus
 
             WeatherData(
                 condition = condition,
+                weatherCode = weatherCode,
                 temperature = current.getDouble("temperature_2m"),
                 feelsLike = current.getDouble("apparent_temperature"),
+                highTemp = todayHigh,
+                lowTemp = todayLow,
+                yesterdayHighTemp = yesterdayHigh,
+                tomorrowCondition = tomorrowCond,
+                tomorrowHighTemp = tomorrowHigh,
+                tomorrowLowTemp = tomorrowLow,
                 humidity = current.getInt("relative_humidity_2m"),
                 windSpeed = current.getDouble("wind_speed_10m"),
                 cityName = city,
@@ -622,15 +652,15 @@ JSON keys: quote, musicTitle, musicArtist, musicMoodTags (array of 2 words), mus
                 uvIndex = current.optInt("uv_index", 0),
                 visibility = current.optDouble("visibility", 10000.0) / 1000,
                 rainChance = current.optInt("precipitation_probability", 0),
-                sunrise = formatTime(daily.getJSONArray("sunrise").getString(0)),
-                sunset = formatTime(daily.getJSONArray("sunset").getString(0)),
+                sunrise = formatTime(sunriseArr?.optString(todayIdx, "6:00 AM") ?: "6:00 AM"),
+                sunset = formatTime(sunsetArr?.optString(todayIdx, "6:00 PM") ?: "6:00 PM"),
                 airQualityIndex = aqiValue,
                 airQualityLabel = aqiLabel,
                 airQualityEmoji = aqiEmoji,
             )
         } catch (e: Exception) {
             Log.e(TAG, "fetchWeather error", e)
-            WeatherData(condition = "Clear", temperature = 22.0, cityName = "Your City", icon = "☀️")
+            WeatherData(condition = "Clear", temperature = 16.0, highTemp = 19.0, lowTemp = 9.0, cityName = "Your City", icon = "☀️")
         }
     }
 
@@ -773,23 +803,21 @@ JSON keys: quote, musicTitle, musicArtist, musicMoodTags (array of 2 words), mus
         val siBlock = buildSystemIntelligencePromptBlock(siSnap)
 
         val systemInstruction =
-            "You are NowBrief, an on-device daily briefing assistant. Return ONLY valid JSON with no markdown."
+            "You are Samsung Now Brief. Reply using ONLY the labeled lines below. Keep each line short and calm."
 
         val prompt = buildString {
-            appendLine("## Task")
-            appendLine("Summarize the user's $timeOfDay briefing concisely using the XML context below.")
-            appendLine("## Rules")
-            appendLine("- greeting: 2 to 4 words for $timeOfDay.")
-            appendLine("- daySummary: max 2 short sentences combining weather and schedule.")
-            appendLine("- personalSummary: 1-2 short sentences highlighting calendar events or notifications from System Intelligence, or empty string if none.")
-            appendLine("- newsSummary: max 2 short sentences summarizing the top 2 headlines.")
-            appendLine("- weatherSummary: 1 short sentence.")
-            appendLine("- weatherAdvice: 1 practical sentence on what to wear or carry.")
-            appendLine("- tips: array of 3 concise tips (max 10 words each).")
-            appendLine("- musicTitle, musicArtist, musicMood (1 word), musicReason (max 8 words).")
-            appendLine("## Context")
-            appendLine("<meta>Date: $today ($timeOfDay, hour $hour)</meta>")
-            appendLine("<weather>${weather.condition}, ${weather.temperature.toInt()}C (feels ${weather.feelsLike.toInt()}C), rain ${weather.rainChance}%, UV ${weather.uvIndex}, city ${weather.cityName}</weather>")
+            appendLine("Write a concise $timeOfDay brief using the context below.")
+            appendLine("Output EXACTLY these 7 lines:")
+            appendLine("VIBE: <4-6 word calm poetic phrase matching weather and $timeOfDay, e.g. Clouds bring a tranquil vibe.>")
+            appendLine("DAY: <1-2 calm sentences combining weather and schedule>")
+            appendLine("PERSONAL: <1 short sentence about calendar events or notifications, or NONE>")
+            appendLine("NEWS: <1-2 concise sentences summarizing the top 2 headlines>")
+            appendLine("ADVICE: <1 short practical sentence about clothing or weather>")
+            appendLine("SONG: <Song Title> - <Artist>")
+            appendLine("TIP: <1 short actionable tip under 10 words>")
+            appendLine()
+            appendLine("<meta>Date: $today ($timeOfDay)</meta>")
+            appendLine("<weather>${weather.condition}, ${weather.temperature.toInt()}C (high ${weather.highTemp.toInt()}C, low ${weather.lowTemp.toInt()}C), rain ${weather.rainChance}%, city ${weather.cityName}</weather>")
             if (siBlock.isNotBlank()) {
                 appendLine("<system_intelligence>")
                 appendLine(siBlock)
@@ -800,54 +828,69 @@ JSON keys: quote, musicTitle, musicArtist, musicMoodTags (array of 2 words), mus
                 appendLine(newsTitles)
                 appendLine("</headlines>")
             }
-            appendLine("## Output JSON keys")
-            appendLine("greeting, daySummary, personalSummary, newsSummary, weatherSummary, weatherAdvice, tips, musicTitle, musicArtist, musicMood, musicReason")
         }
 
         val inference = runOnDeviceInference(
             systemInstruction = systemInstruction,
             prompt = prompt,
             siSnap = siSnap,
-            temperature = 0.25f,
-            maxOutputTokens = 512,
+            temperature = 0.3f,
+            maxOutputTokens = 320,
         )
 
         val fallback = buildDeterministicFallbackSummary(weather, news, siSnap, hour)
-        val parsed = inference?.first?.let { extractJsonObject(it) }
-            ?: return@withContext fallback to "On-Device Summary (AICore standby)"
-
-        val tipsArr = parsed.optJSONArray("tips")
-        val tips = if (tipsArr != null && tipsArr.length() > 0) {
-            (0 until tipsArr.length()).mapNotNull { i -> tipsArr.optString(i).trim().takeIf { it.isNotBlank() } }
-        } else {
-            fallback.tips
+        if (inference == null) {
+            return@withContext fallback to "On-Device Summary (AICore standby)"
         }
 
-        val musicTitle = parsed.optString("musicTitle", "").trim()
-        val musicArtist = parsed.optString("musicArtist", "").trim()
-        val musicMood = parsed.optString("musicMood", "").trim().ifBlank { "Calm" }
-        val music = if (musicTitle.isNotBlank() && musicArtist.isNotBlank()) {
+        val rawText = inference.first
+        val json = extractJsonObject(rawText)
+        fun lineValue(prefix: String): String {
+            val regex = Regex("(?im)^\\s*\\**$prefix\\**\\s*[:\\-]\\s*(.+)$")
+            return regex.find(rawText)?.groupValues?.get(1)?.trim()?.trim('"', '*')
+                ?.takeUnless { it.equals("NONE", ignoreCase = true) }
+                .orEmpty()
+        }
+
+        val vibeLine = json?.optString("vibe", "")?.trim()?.ifBlank { "" }
+            ?: lineValue("VIBE")
+        val dayLine = json?.optString("daySummary", "")?.trim()?.ifBlank { "" }
+            ?: lineValue("DAY")
+        val personalLine = json?.optString("personalSummary", "")?.trim()?.ifBlank { "" }
+            ?: lineValue("PERSONAL")
+        val newsLine = json?.optString("newsSummary", "")?.trim()?.ifBlank { "" }
+            ?: lineValue("NEWS")
+        val adviceLine = json?.optString("weatherAdvice", "")?.trim()?.ifBlank { "" }
+            ?: lineValue("ADVICE")
+        val songRaw = lineValue("SONG")
+        val tipLine = lineValue("TIP")
+
+        val music = if (songRaw.contains(" - ")) {
+            val parts = songRaw.split(" - ", limit = 2)
             MusicRecommendation(
-                title = musicTitle,
-                artist = musicArtist,
-                mood = musicMood,
-                reason = parsed.optString("musicReason", "").trim().ifBlank { "Curated on-device for your $timeOfDay" },
+                title = parts[0].trim(),
+                artist = parts[1].trim(),
+                mood = timeOfDay.replaceFirstChar { it.uppercaseChar() },
+                reason = "Curated on-device for your $timeOfDay",
             )
         } else {
             fallback.music
         }
 
         val summary = NowBriefSummary(
-            greeting = parsed.optString("greeting", "").trim().ifBlank { fallback.greeting },
-            weatherSummary = parsed.optString("weatherSummary", "").trim().ifBlank { fallback.weatherSummary },
-            weatherAdvice = parsed.optString("weatherAdvice", "").trim().ifBlank { fallback.weatherAdvice },
-            daySummary = parsed.optString("daySummary", "").trim().ifBlank { fallback.daySummary },
-            newsSummary = parsed.optString("newsSummary", "").trim().ifBlank { fallback.newsSummary },
-            personalSummary = parsed.optString("personalSummary", "").trim().ifBlank { fallback.personalSummary },
+            greeting = vibeLine.ifBlank { fallback.greeting },
+            weatherSummary = fallback.weatherSummary,
+            weatherAdvice = adviceLine.ifBlank { fallback.weatherAdvice },
+            daySummary = dayLine.ifBlank { fallback.daySummary },
+            newsSummary = newsLine.ifBlank { fallback.newsSummary },
+            personalSummary = personalLine.ifBlank { fallback.personalSummary },
             quote = getNextQuote(),
-            tips = tips,
-            tip = tips.firstOrNull().orEmpty(),
-            musicMood = musicMood,
+            tips = listOfNotNull(
+                tipLine.takeIf { it.isNotBlank() },
+                adviceLine.takeIf { it.isNotBlank() && it != tipLine },
+            ).ifEmpty { fallback.tips },
+            tip = tipLine.ifBlank { fallback.tip },
+            musicMood = timeOfDay,
             music = music,
         )
         summary to inference.second
@@ -859,12 +902,24 @@ JSON keys: quote, musicTitle, musicArtist, musicMoodTags (array of 2 words), mus
         siSnap: SystemIntelligenceSnapshot,
         hour: Int,
     ): NowBriefSummary {
-        val weatherLine = "It's ${weather.temperature.toInt()}°C and ${weather.condition.lowercase()} in ${weather.cityName}."
+        val vibeFallback = when {
+            weather.condition.contains("Cloud", ignoreCase = true) || weather.condition.contains("Overcast", ignoreCase = true) ->
+                "Clouds bring a tranquil vibe."
+            weather.condition.contains("Rain", ignoreCase = true) || weather.condition.contains("Drizzle", ignoreCase = true) ->
+                "A cozy rhythm for a rainy day."
+            weather.condition.contains("Clear", ignoreCase = true) && hour < 12 ->
+                "Bright skies to start your morning."
+            hour >= 18 ->
+                "Unwind and reflect on your day."
+            else ->
+                "A calm start to what's ahead."
+        }
+        val weatherLine = "${weather.condition}. Highs ${weather.highTemp.toInt()}°C and lows ${weather.lowTemp.toInt()}°C."
         val adviceLine = when {
             weather.rainChance > 50  -> "Carry an umbrella — rain is likely today."
             weather.uvIndex >= 7     -> "Apply sunscreen before heading out."
             weather.temperature > 35 -> "Stay hydrated and avoid peak afternoon heat."
-            weather.temperature < 15 -> "Layer up — it's chilly outside."
+            weather.temperature < 12 -> "Layer up — it's crisp outside."
             else                     -> "Comfortable conditions today — enjoy!"
         }
         val personalLine = buildString {
@@ -875,40 +930,30 @@ JSON keys: quote, musicTitle, musicArtist, musicMoodTags (array of 2 words), mus
                 val time = formatShortTimestamp(first.timestampMs)
                 append("Up next: ${first.title}")
                 if (time.isNotBlank()) append(" ($time)")
-                if (calCount > 1) append(" plus ${calCount - 1} more event${if (calCount > 2) "s" else ""}.")
+                if (calCount > 1) append(" and ${calCount - 1} more upcoming.")
                 else append(".")
             }
             if (notifCount > 0) {
                 if (isNotEmpty()) append(" ")
-                append("$notifCount recent notification${if (notifCount > 1) "s" else ""} indexed on-device.")
+                append("$notifCount recent notification${if (notifCount > 1) "s" else ""} from the last 24 hours.")
             }
         }
         val newsSummaryFallback = if (news.isNotEmpty() && news.first().category != "System") {
             "Top story: ${news[0].title}." +
                 if (news.size > 1) " Also: ${news[1].title.take(80)}." else ""
         } else {
-            "Open the News tab for today's RSS headlines."
-        }
-
-        val dayLine = if (personalLine.isNotBlank()) {
-            "$weatherLine $personalLine"
-        } else {
-            "$weatherLine $adviceLine"
+            "Open Headlines for today's top stories."
         }
 
         return NowBriefSummary(
-            greeting = getContextualGreeting(),
+            greeting = vibeFallback,
             weatherSummary = weatherLine,
             weatherAdvice = adviceLine,
-            daySummary = dayLine,
+            daySummary = if (personalLine.isNotBlank()) "$weatherLine $personalLine" else "$weatherLine $adviceLine",
             newsSummary = newsSummaryFallback,
             personalSummary = personalLine,
             quote = getNextQuote(),
-            tips = listOf(
-                adviceLine,
-                "Drink a glass of water and stretch.",
-                "Focus on one priority at a time.",
-            ),
+            tips = listOf(adviceLine, "Drink a glass of water and stretch."),
             tip = adviceLine,
             musicMood = "calm",
             music = defaultMusicForHour(hour),

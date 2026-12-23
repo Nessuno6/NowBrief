@@ -2,94 +2,54 @@ package vip.mystery0.pixel.meter.ui.health
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.kakao.taxi.oneui.OneUi
+import com.kakao.taxi.oneui.OneUiCapsuleButton
+import com.kakao.taxi.oneui.OneUiCardGroup
+import com.kakao.taxi.oneui.OneUiTheme
 
-/**
- * Required by Health Connect:
- * - Android 13 and below: launched via ACTION_SHOW_PERMISSIONS_RATIONALE
- * - Android 14+: launched via the activity-alias with VIEW_PERMISSION_USAGE
- *
- * Shows a simple privacy policy explaining how NowBrief uses health data.
- * Without this activity properly implemented, HC won't show NowBrief in its
- * "App permissions" list on any Android version.
- */
 class HealthConnectPermissionActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+        )
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    Column(
-                        modifier = Modifier
-                            .padding(24.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        Text(
-                            text = "NowBrief — Health Data",
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-
-                        Text(
-                            text = "How NowBrief uses your health data",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-
-                        Text(
-                            text = "NowBrief reads the following data from Health Connect to show you a personalised daily brief:",
-                            fontSize = 14.sp,
-                            lineHeight = 22.sp
-                        )
-
-                        listOf(
-                            "👟 Steps — to show your daily step count and distance",
-                            "😴 Sleep — to show sleep duration and stages (deep/REM/light)",
-                            "❤️ Heart Rate — to show resting, current, and max BPM",
-                            "🔥 Calories — to show active and total calories burned",
-                            "📍 Distance — GPS-accurate distance from walks and runs",
-                            "💨 Blood Oxygen (SpO₂) — to show oxygen saturation"
-                        ).forEach { item ->
+            OneUiTheme(darkTheme = isSystemInDarkTheme()) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(OneUi.colors.background)
+                        .padding(20.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    OneUiCardGroup(Modifier.widthIn(max = 520.dp)) {
+                        Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Text("Health Connect privacy", style = OneUi.type.sectionHeader, color = OneUi.colors.onSurface)
                             Text(
-                                text = item,
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp
+                                "NowBrief reads steps, sleep, heart rate, active calories, distance, and blood oxygen solely to display your daily vitals on-device. No health data is uploaded or sent to any cloud server.",
+                                style = OneUi.type.body,
+                                color = OneUi.colors.onSurfaceVariant,
                             )
-                        }
-
-                        Divider()
-
-                        Text(
-                            text = "Data privacy",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-
-                        Text(
-                            text = "• All health data is read locally on your device only\n" +
-                                   "• No health data is uploaded to any server\n" +
-                                   "• Data is only used to display stats in the Vitals tab\n" +
-                                   "• NowBrief never writes health data to Health Connect\n" +
-                                   "• You can revoke access at any time in Health Connect settings",
-                            fontSize = 14.sp,
-                            lineHeight = 22.sp
-                        )
-
-                        Button(
-                            onClick = { finish() },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Got it")
+                            OneUiCapsuleButton("Got it", emphasized = true, modifier = Modifier.fillMaxWidth()) {
+                                finish()
+                            }
                         }
                     }
                 }

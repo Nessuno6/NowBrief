@@ -79,15 +79,16 @@ class SystemIntelligenceClient(private val context: Context) {
         }
 
         val nowMs = System.currentTimeMillis()
-        val windowStartMs = nowMs - 6 * 60 * 60 * 1000L       // 6 hours ago
-        val windowEndMs = nowMs + 36 * 60 * 60 * 1000L        // next 36 hours
+        val windowStartMs = nowMs - 2 * 60 * 60 * 1000L       // 2 hours ago (in-progress events)
+        val windowEndMs = nowMs + 7L * 24 * 60 * 60 * 1000L   // next 7 days only (no far-future holidays)
         val notifCutoffMs = nowMs - 24 * 60 * 60 * 1000L      // last 24 hours
 
-        val allCalendar = runCatching { queryItemsByType("CALENDAR", 30) }.getOrDefault(emptyList())
+        // Query a large batch because System Intelligence orders by timestamp DESC (far-future holidays first)
+        val allCalendar = runCatching { queryItemsByType("CALENDAR", 250) }.getOrDefault(emptyList())
         val relevantCalendar = allCalendar
-            .filter { it.timestampMs == 0L || it.timestampMs in windowStartMs..windowEndMs }
-            .sortedBy { if (it.timestampMs == 0L) Long.MAX_VALUE else it.timestampMs }
-            .ifEmpty { allCalendar.take(5) }
+            .filter { it.timestampMs in windowStartMs..windowEndMs }
+            .sortedBy { it.timestampMs }
+            .distinctBy { "${it.title.lowercase()}|${it.timestampMs / 3_600_000L}" }
             .take(6)
 
         val notifications = runCatching { queryItemsByType("NOTIFICATION", 25) }
@@ -195,7 +196,7 @@ class SystemIntelligenceClient(private val context: Context) {
     private fun queryItemsByType(type: String, limit: Int): List<SiContextItem> {
         val uri = Uri.parse("content://$AUTHORITY/items").buildUpon()
             .appendQueryParameter("type", type)
-            .appendQueryParameter("limit", limit.coerceIn(1, 100).toString())
+            .appendQueryParameter("limit", limit.coerceIn(1, 500).toString())
             .build()
         return queryItemsCursor(uri)
     }
