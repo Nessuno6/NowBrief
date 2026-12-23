@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="44dp"
+    android:height="44dp"
+    android:viewportWidth="44"
+    android:viewportHeight="44">
+
+    <!-- Exact Samsung One UI Now Brief circular badge: warm golden-amber top -> soft sage -> bright teal bottom -->
+    <path android:pathData="M22,2 A20,20 0 1,1 22,42 A20,20 0 1,1 22,2 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="16"
+                android:startY="3"
+                android:endX="28"
+                android:endY="41"
+                android:type="linear">
+                <item android:color="#FFD8C75A" android:offset="0.0" />
+                <item android:color="#FF65CFA9" android:offset="0.52" />
+                <item android:color="#FF29B8CE" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Crisp white rising sun dome -->
+    <path
+        android:fillColor="#FFFCFCFC"
+        android:pathData="M11.5,24.2 A10.5,10.5 0 0,1 32.5,24.2 Z" />
+
+    <!-- Horizon water reflection bar 1 (widest) -->
+    <path
+        android:fillColor="#E6FFFFFF"
+        android:pathData="M12.5,26.6 C11.9,26.6 11.4,27.1 11.4,27.7 C11.4,28.3 11.9,28.8 12.5,28.8 L31.5,28.8 C32.1,28.8 32.6,28.3 32.6,27.7 C32.6,27.1 32.1,26.6 31.5,26.6 Z" />
+
+    <!-- Reflection bar 2 (medium) -->
+    <path
+        android:fillColor="#CCFFFFFF"
+        android:pathData="M16.5,30.6 C15.95,30.6 15.5,31.05 15.5,31.6 C15.5,32.15 15.95,32.6 16.5,32.6 L27.5,32.6 C28.05,32.6 28.5,32.15 28.5,31.6 C28.5,31.05 28.05,30.6 27.5,30.6 Z" />
+
+    <!-- Reflection bar 3 (tiny accent dot/dash) -->
+    <path
+        android:fillColor="#A6FFFFFF"
+        android:pathData="M20.2,34.4 C19.75,34.4 19.4,34.75 19.4,35.2 C19.4,35.65 19.75,36 20.2,36 L23.8,36 C24.25,36 24.6,35.65 24.6,35.2 C24.6,34.75 24.25,34.4 23.8,34.4 Z" />
+</vector>

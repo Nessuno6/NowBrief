@@ -1,64 +1,39 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"
     android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:background="@drawable/nb_widget_bg_morning"
-    android:orientation="vertical"
-    android:padding="14dp">
+    android:layout_height="match_parent">
 
-    <!-- Top Row: Now Brief Emblem + Live Temperature -->
+    <!-- Dynamic rounded background rendered with exact user-configured opacity, Basic/Dynamic colour & theme -->
+    <ImageView
+        android:id="@+id/widget_bg_image"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:contentDescription="@null"
+        android:scaleType="fitXY"
+        android:src="@drawable/nb_widget_bg_morning" />
+
+    <!-- Exact minimalist One UI 9 2x2 Now Brief layout -->
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
-
-        <FrameLayout
-            android:layout_width="26dp"
-            android:layout_height="26dp"
-            android:background="@drawable/nb_widget_sparkle_circle">
-
-            <ImageView
-                android:layout_width="16dp"
-                android:layout_height="16dp"
-                android:layout_gravity="center"
-                android:contentDescription="Now Brief"
-                android:src="@drawable/nb_cat_custom" />
-        </FrameLayout>
-
-        <TextView
-            android:id="@+id/widget_moment_label"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:layout_marginStart="7dp"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:text="Now brief"
-            android:textColor="#99141820"
-            android:textSize="11sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/widget_temp"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="8°"
-            android:textColor="#FF141820"
-            android:textSize="15sp"
-            android:textStyle="bold" />
-    </LinearLayout>
-
-    <!-- Middle: Editorial Greeting + Poetic Vibe -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
-        android:gravity="center_vertical"
+        android:layout_height="match_parent"
         android:orientation="vertical"
-        android:paddingTop="4dp"
-        android:paddingBottom="4dp">
+        android:paddingStart="16dp"
+        android:paddingEnd="16dp"
+        android:paddingTop="15dp"
+        android:paddingBottom="16dp">
+
+        <ImageView
+            android:id="@+id/widget_sunrise_icon"
+            android:layout_width="42dp"
+            android:layout_height="42dp"
+            android:contentDescription="Now brief"
+            android:src="@drawable/nb_widget_sunrise_badge" />
+
+        <Space
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
 
         <TextView
             android:id="@+id/widget_title"
@@ -66,7 +41,7 @@
             android:layout_height="wrap_content"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="Morning brief"
+            android:text="Now brief"
             android:textColor="#FF141820"
             android:textSize="17sp"
             android:textStyle="bold" />
@@ -78,43 +53,8 @@
             android:layout_marginTop="2dp"
             android:ellipsize="end"
             android:maxLines="2"
-            android:text="Clouds bring a tranquil vibe."
-            android:textColor="#B8141820"
-            android:textSize="12sp" />
+            android:text="Get today's highlights"
+            android:textColor="#BA141820"
+            android:textSize="12.5sp" />
     </LinearLayout>
-
-    <!-- Bottom: Frosted Highlight Tile (#1 most relevant card right now) -->
-    <LinearLayout
-        android:id="@+id/widget_highlight_tile"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="@drawable/nb_widget_tile_light"
-        android:orientation="vertical"
-        android:paddingStart="11dp"
-        android:paddingEnd="11dp"
-        android:paddingTop="8dp"
-        android:paddingBottom="8dp">
-
-        <TextView
-            android:id="@+id/widget_card_title"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:text="Overcast · ↑9° / ↓6°"
-            android:textColor="#FF141820"
-            android:textSize="12sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/widget_card_sub"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="1dp"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:text="Rimini · Tap to open brief"
-            android:textColor="#99141820"
-            android:textSize="11sp" />
-    </LinearLayout>
-</LinearLayout>
+</FrameLayout>

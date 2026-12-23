@@ -7,6 +7,12 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Shader
 import android.widget.RemoteViews
 import com.kakao.taxi.MainActivity
 import com.kakao.taxi.R
@@ -27,13 +33,33 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
-/**
- * Persists a lightweight snapshot of the latest Now Brief state so all three
- * One UI home-screen widgets (4x1 Banner, 2x2 Compact, 4x2 Expanded) render
- * instantaneously even when the app process is cold.
- */
+enum class WidgetColorMode(val key: String, val label: String) {
+    MATCH_PHONE("match_phone", "Match phone setting"),
+    LIGHT("light", "Light"),
+    DARK("dark", "Dark"),
+    ;
+
+    fun next(): WidgetColorMode = when (this) {
+        MATCH_PHONE -> LIGHT
+        LIGHT -> DARK
+        DARK -> MATCH_PHONE
+    }
+
+    companion object {
+        fun fromKey(key: String?): WidgetColorMode =
+            entries.firstOrNull { it.key == key } ?: MATCH_PHONE
+    }
+}
+
+data class WidgetStyleConfig(
+    val backgroundEnabled: Boolean = true,
+    val dynamicColor: Boolean = true,
+    val opacity: Float = 1.0f,
+    val colorMode: WidgetColorMode = WidgetColorMode.MATCH_PHONE,
+)
+
 data class NowBriefWidgetSnapshot(
-    val vibe: String = "A calm look at what's ahead.",
+    val vibe: String = "Get today's highlights",
     val tempC: Int = 0,
     val highC: Int = 0,
     val lowC: Int = 0,
@@ -44,13 +70,41 @@ data class NowBriefWidgetSnapshot(
     val tomorrowHighC: Int? = null,
     val tomorrowLowC: Int? = null,
     val highlightBadge: String = "NOW BRIEF",
-    val highlightTitle: String = "Your day at a glance",
+    val highlightTitle: String = "Get today's highlights",
     val highlightSub: String = "Tap to open NowBrief",
     val updatedAtMs: Long = 0L,
 )
 
 object NowBriefWidgetCache {
     private const val PREFS = "nowbrief_widget_cache"
+
+    fun saveStyleConfig(context: Context, appWidgetId: Int, cfg: WidgetStyleConfig) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean("cfg_${appWidgetId}_bg", cfg.backgroundEnabled)
+            .putBoolean("cfg_${appWidgetId}_dyn", cfg.dynamicColor)
+            .putFloat("cfg_${appWidgetId}_op", cfg.opacity.coerceIn(0f, 1f))
+            .putString("cfg_${appWidgetId}_col", cfg.colorMode.key)
+            .apply()
+    }
+
+    fun loadStyleConfig(context: Context, appWidgetId: Int): WidgetStyleConfig {
+        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return WidgetStyleConfig(
+            backgroundEnabled = sp.getBoolean("cfg_${appWidgetId}_bg", true),
+            dynamicColor = sp.getBoolean("cfg_${appWidgetId}_dyn", true),
+            opacity = sp.getFloat("cfg_${appWidgetId}_op", 1.0f).coerceIn(0f, 1f),
+            colorMode = WidgetColorMode.fromKey(sp.getString("cfg_${appWidgetId}_col", null)),
+        )
+    }
+
+    fun deleteStyleConfig(context: Context, appWidgetId: Int) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove("cfg_${appWidgetId}_bg")
+            .remove("cfg_${appWidgetId}_dyn")
+            .remove("cfg_${appWidgetId}_op")
+            .remove("cfg_${appWidgetId}_col")
+            .apply()
+    }
 
     fun saveFromBriefState(
         context: Context,
@@ -81,24 +135,15 @@ object NowBriefWidgetCache {
                     topInsight.isTomorrowPreview -> "TOMORROW"
                     else -> "UP NEXT"
                 }
-                val subText = if (topInsight.events.size > 1) {
-                    "$whenStr · +${topInsight.events.size - 1} more"
-                } else {
-                    whenStr.ifBlank { topInsight.leadSentence }
-                }
-                Triple(badgeText, ev.title, subText)
+                Triple(badgeText, ev.title, whenStr.ifBlank { topInsight.leadSentence })
             }
             is RelevantBriefCard.DeviceBatteries -> {
                 val lowBes = topInsight.besDevices.minByOrNull { it.percent }
                 val lowBt = topInsight.btWearables.minByOrNull { it.batteryPercent }
                 when {
-                    lowBes != null -> Triple(
-                        "BATTERY",
-                        "${lowBes.deviceName} · ${lowBes.percent}%",
-                        if (lowBes.charging) "Charging via BES" else "Charge soon",
-                    )
+                    lowBes != null -> Triple("BATTERY", "${lowBes.deviceName} · ${lowBes.percent}%", if (lowBes.charging) "Charging" else "Charge soon")
                     lowBt != null -> Triple("WEARABLE", "${lowBt.deviceName} · ${lowBt.batteryPercent}%", "Battery low")
-                    else -> Triple("DEVICES", "Connected batteries", "Tap to grant BES access")
+                    else -> Triple("DEVICES", "Connected batteries", "Grant BES access")
                 }
             }
             is RelevantBriefCard.Travel -> {
@@ -109,16 +154,12 @@ object NowBriefWidgetCache {
                 val wb = state.telemetry.wellbeing
                 val mins = if (topInsight.isWeeklyReport) wb.weeklyDailyAverageMinutes else wb.totalMinutesToday
                 val dur = if (mins >= 60) "${mins / 60} h ${mins % 60} m" else "$mins m"
-                val topApp = wb.topApps.firstOrNull()?.let { "${it.appName} (${it.minutes}m)" } ?: "Screen time"
-                Triple(if (topInsight.isWeeklyReport) "WEEKLY" else "WELLBEING", dur, topApp)
+                Triple("WELLBEING", dur, wb.topApps.firstOrNull()?.appName ?: "Screen time")
             }
             is RelevantBriefCard.News -> {
                 val first = state.news.firstOrNull { it.category != "System" }
-                if (first != null) {
-                    Triple(first.source.uppercase().take(12), first.title, first.sourceDomain.ifBlank { first.publishedAt })
-                } else {
-                    Triple("NEWS", "Top headlines", "Tap to read")
-                }
+                if (first != null) Triple(first.source.uppercase().take(12), first.title, first.source)
+                else Triple("NEWS", "Top headlines", "Tap to read")
             }
             is RelevantBriefCard.Music -> {
                 val m = state.summary.music
@@ -130,14 +171,14 @@ object NowBriefWidgetCache {
                 Triple(
                     "WEATHER",
                     "${w.condition} · ${w.temperature.roundToInt()}°",
-                    w.cityName.ifBlank { "Tap to open brief" },
+                    "↑${w.highTemp.roundToInt()}° / ↓${w.lowTemp.roundToInt()}°",
                 )
             }
         }
 
         val w = state.weather
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString("vibe", state.summary.greeting.ifBlank { "A calm look at what's ahead." })
+            .putString("vibe", state.summary.greeting.ifBlank { "Get today's highlights" })
             .putInt("temp_c", w.temperature.roundToInt())
             .putInt("high_c", w.highTemp.roundToInt())
             .putInt("low_c", w.lowTemp.roundToInt())
@@ -159,7 +200,7 @@ object NowBriefWidgetCache {
         val tHi = sp.getInt("tomorrow_high", Int.MIN_VALUE)
         val tLo = sp.getInt("tomorrow_low", Int.MIN_VALUE)
         return NowBriefWidgetSnapshot(
-            vibe = sp.getString("vibe", null).orEmpty().ifBlank { "A calm look at what's ahead." },
+            vibe = sp.getString("vibe", null).orEmpty().ifBlank { "Get today's highlights" },
             tempC = sp.getInt("temp_c", 0),
             highC = sp.getInt("high_c", 0),
             lowC = sp.getInt("low_c", 0),
@@ -170,7 +211,7 @@ object NowBriefWidgetCache {
             tomorrowHighC = tHi.takeIf { it != Int.MIN_VALUE },
             tomorrowLowC = tLo.takeIf { it != Int.MIN_VALUE },
             highlightBadge = sp.getString("badge", null).orEmpty().ifBlank { "NOW BRIEF" },
-            highlightTitle = sp.getString("title", null).orEmpty().ifBlank { "Your day at a glance" },
+            highlightTitle = sp.getString("title", null).orEmpty().ifBlank { "Get today's highlights" },
             highlightSub = sp.getString("sub", null).orEmpty().ifBlank { "Tap to open NowBrief" },
             updatedAtMs = sp.getLong("updated_ms", 0L),
         )
@@ -184,59 +225,113 @@ object NowBriefWidgetUpdater {
         val mgr = AppWidgetManager.getInstance(context)
         val snap = NowBriefWidgetCache.load(context)
 
-        updateProvider(context, mgr, NowBriefBannerWidgetProvider::class.java) { buildBannerViews(context, snap) }
-        updateProvider(context, mgr, NowBriefCompactWidgetProvider::class.java) { buildCompactViews(context, snap) }
-        updateProvider(context, mgr, NowBriefExpandedWidgetProvider::class.java) { buildExpandedViews(context, snap) }
+        updateProvider(context, mgr, NowBriefBannerWidgetProvider::class.java) { id ->
+            buildBannerViews(context, snap, NowBriefWidgetCache.loadStyleConfig(context, id))
+        }
+        updateProvider(context, mgr, NowBriefCompactWidgetProvider::class.java) { id ->
+            buildCompactViews(context, snap, NowBriefWidgetCache.loadStyleConfig(context, id))
+        }
+        updateProvider(context, mgr, NowBriefExpandedWidgetProvider::class.java) { id ->
+            buildExpandedViews(context, snap, NowBriefWidgetCache.loadStyleConfig(context, id))
+        }
+    }
+
+    fun updateSingleWidget(context: Context, appWidgetId: Int) {
+        val mgr = AppWidgetManager.getInstance(context)
+        val info = mgr.getAppWidgetInfo(appWidgetId) ?: return
+        val snap = NowBriefWidgetCache.load(context)
+        val cfg = NowBriefWidgetCache.loadStyleConfig(context, appWidgetId)
+        val clsName = info.provider.className
+        val views = when {
+            clsName.endsWith("NowBriefBannerWidgetProvider") -> buildBannerViews(context, snap, cfg)
+            clsName.endsWith("NowBriefExpandedWidgetProvider") -> buildExpandedViews(context, snap, cfg)
+            else -> buildCompactViews(context, snap, cfg)
+        }
+        mgr.updateAppWidget(appWidgetId, views)
     }
 
     private fun updateProvider(
         context: Context,
         mgr: AppWidgetManager,
         cls: Class<out AppWidgetProvider>,
-        builder: () -> RemoteViews,
+        builder: (Int) -> RemoteViews,
     ) {
         val ids = mgr.getAppWidgetIds(ComponentName(context, cls))
-        if (ids.isEmpty()) return
-        val views = builder()
-        ids.forEach { id -> mgr.updateAppWidget(id, views) }
+        ids.forEach { id -> mgr.updateAppWidget(id, builder(id)) }
     }
 
-    private data class WidgetPalette(
-        val bgRes: Int,
-        val tileRes: Int,
-        val primaryText: Int,
-        val secondaryText: Int,
-        val accentText: Int,
-        val momentHeadline: String,
-    )
-
-    private fun currentPalette(context: Context): WidgetPalette {
-        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-        val moment = BriefMoment.fromHour(hour)
-        val nightModeFlags = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
-        val isDarkTheme = nightModeFlags == Configuration.UI_MODE_NIGHT_YES
-        val useDarkInkSurface = isDarkTheme || moment == BriefMoment.NIGHT
-
-        val bgRes = when (moment) {
-            BriefMoment.MORNING -> R.drawable.nb_widget_bg_morning
-            BriefMoment.AFTERNOON -> R.drawable.nb_widget_bg_afternoon
-            BriefMoment.EVENING -> R.drawable.nb_widget_bg_evening
-            BriefMoment.NIGHT -> R.drawable.nb_widget_bg_night
+    fun isDarkForConfig(context: Context, cfg: WidgetStyleConfig, moment: BriefMoment): Boolean {
+        val sysNight = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        return when (cfg.colorMode) {
+            WidgetColorMode.LIGHT -> false
+            WidgetColorMode.DARK -> true
+            WidgetColorMode.MATCH_PHONE -> sysNight || (cfg.dynamicColor && moment == BriefMoment.NIGHT)
         }
-        val headline = when (moment) {
-            BriefMoment.MORNING -> "Morning brief"
-            BriefMoment.AFTERNOON -> "Afternoon brief"
-            BriefMoment.EVENING -> "Evening brief"
-            BriefMoment.NIGHT -> "Night brief"
+    }
+
+    fun gradientColorsFor(cfg: WidgetStyleConfig, moment: BriefMoment, isDark: Boolean): IntArray {
+        if (!cfg.dynamicColor) {
+            return if (isDark) intArrayOf(0xFF1F222C.toInt(), 0xFF1A1D26.toInt())
+            else intArrayOf(0xFFFCFCFF.toInt(), 0xFFF5F6FA.toInt())
         }
-        return WidgetPalette(
-            bgRes = bgRes,
-            tileRes = if (useDarkInkSurface) R.drawable.nb_widget_tile_dark else R.drawable.nb_widget_tile_light,
-            primaryText = if (useDarkInkSurface) 0xFFFAFAFC.toInt() else 0xFF141820.toInt(),
-            secondaryText = if (useDarkInkSurface) 0xB8FAFAFC.toInt() else 0xAD141820.toInt(),
-            accentText = if (useDarkInkSurface) 0xFF7CB2FF.toInt() else 0xFF387AFF.toInt(),
-            momentHeadline = headline,
-        )
+        return if (isDark) {
+            when (moment) {
+                BriefMoment.MORNING -> intArrayOf(0xFF163336.toInt(), 0xFF182A3E.toInt(), 0xFF123034.toInt())
+                BriefMoment.AFTERNOON -> intArrayOf(0xFF163038.toInt(), 0xFF1A2942.toInt(), 0xFF132D36.toInt())
+                BriefMoment.EVENING -> intArrayOf(0xFF2E1E32.toInt(), 0xFF211E3D.toInt(), 0xFF142138.toInt())
+                BriefMoment.NIGHT -> intArrayOf(0xFF141B30.toInt(), 0xFF1C203D.toInt(), 0xFF101728.toInt())
+            }
+        } else {
+            // Exact One UI 9 Now Brief soft sage-mint -> aqua-teal pastel gradients!
+            when (moment) {
+                BriefMoment.MORNING -> intArrayOf(0xFFE5EDD3.toInt(), 0xFFD2EBD9.toInt(), 0xFFB0E8DC.toInt())
+                BriefMoment.AFTERNOON -> intArrayOf(0xFFDCEBD7.toInt(), 0xFFCCEADC.toInt(), 0xFFADE5DF.toInt())
+                BriefMoment.EVENING -> intArrayOf(0xFFF3E2DA.toInt(), 0xFFE3DAF2.toInt(), 0xFFC8E0F4.toInt())
+                BriefMoment.NIGHT -> intArrayOf(0xFF182038.toInt(), 0xFF222546.toInt(), 0xFF151C30.toInt())
+            }
+        }
+    }
+
+    private fun renderBackgroundBitmap(
+        context: Context,
+        widthDp: Int,
+        heightDp: Int,
+        cfg: WidgetStyleConfig,
+        moment: BriefMoment,
+        isDark: Boolean,
+    ): Bitmap {
+        val density = context.resources.displayMetrics.density.coerceIn(1f, 3f)
+        val w = (widthDp * density).roundToInt().coerceAtLeast(64)
+        val h = (heightDp * density).roundToInt().coerceAtLeast(48)
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        if (!cfg.backgroundEnabled || cfg.opacity <= 0.01f) return bmp
+
+        val canvas = Canvas(bmp)
+        val radius = 26f * density
+        val rect = RectF(0f, 0f, w.toFloat(), h.toFloat())
+        val colors = gradientColorsFor(cfg, moment, isDark)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), colors, null, Shader.TileMode.CLAMP)
+            alpha = (cfg.opacity.coerceIn(0f, 1f) * 255f).roundToInt()
+        }
+        canvas.drawRoundRect(rect, radius, radius, paint)
+        return bmp
+    }
+
+    private fun inkColors(cfg: WidgetStyleConfig, isDark: Boolean): Pair<Int, Int> {
+        val useLightText = isDark || !cfg.backgroundEnabled || cfg.opacity < 0.35f
+        return if (useLightText) {
+            0xFFFAFAFC.toInt() to 0xCCFAFAFC.toInt()
+        } else {
+            0xFF141820.toInt() to 0xBD141820.toInt()
+        }
+    }
+
+    private fun momentTitle(moment: BriefMoment): String = when (moment) {
+        BriefMoment.MORNING -> "Now brief"
+        BriefMoment.AFTERNOON -> "Now brief"
+        BriefMoment.EVENING -> "Evening brief"
+        BriefMoment.NIGHT -> "Night brief"
     }
 
     private fun openAppPendingIntent(context: Context, reqCode: Int): PendingIntent {
@@ -251,112 +346,89 @@ object NowBriefWidgetUpdater {
         )
     }
 
-    private fun refreshPendingIntent(context: Context): PendingIntent {
-        val intent = Intent(context, NowBriefExpandedWidgetProvider::class.java).apply {
-            action = ACTION_REFRESH_WIDGET
-        }
-        return PendingIntent.getBroadcast(
-            context,
-            4029,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-    }
+    fun buildCompactViews(context: Context, snap: NowBriefWidgetSnapshot, cfg: WidgetStyleConfig): RemoteViews {
+        val moment = BriefMoment.fromHour(Calendar.getInstance().get(Calendar.HOUR_OF_DAY))
+        val isDark = isDarkForConfig(context, cfg, moment)
+        val (primaryInk, secondaryInk) = inkColors(cfg, isDark)
 
-    fun buildBannerViews(context: Context, snap: NowBriefWidgetSnapshot): RemoteViews {
-        val p = currentPalette(context)
-        val views = RemoteViews(context.packageName, R.layout.widget_now_brief_4x1)
-        views.setInt(R.id.widget_root, "setBackgroundResource", p.bgRes)
-        views.setInt(R.id.widget_weather_pill, "setBackgroundResource", p.tileRes)
-
-        views.setTextViewText(R.id.widget_title, p.momentHeadline)
-        views.setTextColor(R.id.widget_title, p.primaryText)
-
-        val bannerSub = if (snap.highlightBadge != "WEATHER" && snap.highlightBadge != "NOW BRIEF") {
-            "${snap.highlightTitle} · ${snap.highlightSub}"
-        } else {
-            snap.vibe
-        }
-        views.setTextViewText(R.id.widget_subtitle, bannerSub)
-        views.setTextColor(R.id.widget_subtitle, p.secondaryText)
-
-        views.setTextViewText(R.id.widget_temp, if (snap.hasWeather) "${snap.tempC}°" else "—")
-        views.setTextColor(R.id.widget_temp, p.primaryText)
-
-        views.setOnClickPendingIntent(R.id.widget_root, openAppPendingIntent(context, 401))
-        return views
-    }
-
-    fun buildCompactViews(context: Context, snap: NowBriefWidgetSnapshot): RemoteViews {
-        val p = currentPalette(context)
         val views = RemoteViews(context.packageName, R.layout.widget_now_brief_2x2)
-        views.setInt(R.id.widget_root, "setBackgroundResource", p.bgRes)
-        views.setInt(R.id.widget_highlight_tile, "setBackgroundResource", p.tileRes)
+        views.setImageViewBitmap(
+            R.id.widget_bg_image,
+            renderBackgroundBitmap(context, 180, 180, cfg, moment, isDark),
+        )
+        views.setTextViewText(R.id.widget_title, momentTitle(moment))
+        views.setTextColor(R.id.widget_title, primaryInk)
 
-        views.setTextColor(R.id.widget_moment_label, p.secondaryText)
-        views.setTextViewText(R.id.widget_temp, if (snap.hasWeather) "${snap.tempC}°" else "—")
-        views.setTextColor(R.id.widget_temp, p.primaryText)
-
-        views.setTextViewText(R.id.widget_title, p.momentHeadline)
-        views.setTextColor(R.id.widget_title, p.primaryText)
-
-        views.setTextViewText(R.id.widget_subtitle, snap.vibe)
-        views.setTextColor(R.id.widget_subtitle, p.secondaryText)
-
-        views.setTextViewText(R.id.widget_card_title, snap.highlightTitle)
-        views.setTextColor(R.id.widget_card_title, p.primaryText)
-        views.setTextViewText(R.id.widget_card_sub, snap.highlightSub)
-        views.setTextColor(R.id.widget_card_sub, p.secondaryText)
+        val sub = if (snap.vibe.isNotBlank()) snap.vibe else "Get today's highlights"
+        views.setTextViewText(R.id.widget_subtitle, sub)
+        views.setTextColor(R.id.widget_subtitle, secondaryInk)
 
         views.setOnClickPendingIntent(R.id.widget_root, openAppPendingIntent(context, 202))
         return views
     }
 
-    fun buildExpandedViews(context: Context, snap: NowBriefWidgetSnapshot): RemoteViews {
-        val p = currentPalette(context)
-        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-        val isEveningOrNight = BriefMoment.fromHour(hour).let { it == BriefMoment.EVENING || it == BriefMoment.NIGHT }
+    fun buildBannerViews(context: Context, snap: NowBriefWidgetSnapshot, cfg: WidgetStyleConfig): RemoteViews {
+        val moment = BriefMoment.fromHour(Calendar.getInstance().get(Calendar.HOUR_OF_DAY))
+        val isDark = isDarkForConfig(context, cfg, moment)
+        val (primaryInk, secondaryInk) = inkColors(cfg, isDark)
+
+        val views = RemoteViews(context.packageName, R.layout.widget_now_brief_4x1)
+        views.setImageViewBitmap(
+            R.id.widget_bg_image,
+            renderBackgroundBitmap(context, 320, 74, cfg, moment, isDark),
+        )
+        views.setTextViewText(R.id.widget_title, momentTitle(moment))
+        views.setTextColor(R.id.widget_title, primaryInk)
+
+        val sub = if (snap.highlightBadge != "WEATHER" && snap.highlightBadge != "NOW BRIEF") {
+            snap.highlightTitle
+        } else {
+            snap.vibe.ifBlank { "Get today's highlights" }
+        }
+        views.setTextViewText(R.id.widget_subtitle, sub)
+        views.setTextColor(R.id.widget_subtitle, secondaryInk)
+
+        views.setTextViewText(R.id.widget_temp, if (snap.hasWeather) "${snap.tempC}°" else "")
+        views.setTextColor(R.id.widget_temp, primaryInk)
+
+        views.setOnClickPendingIntent(R.id.widget_root, openAppPendingIntent(context, 401))
+        return views
+    }
+
+    fun buildExpandedViews(context: Context, snap: NowBriefWidgetSnapshot, cfg: WidgetStyleConfig): RemoteViews {
+        val moment = BriefMoment.fromHour(Calendar.getInstance().get(Calendar.HOUR_OF_DAY))
+        val isDark = isDarkForConfig(context, cfg, moment)
+        val (primaryInk, secondaryInk) = inkColors(cfg, isDark)
+        val useLightText = isDark || !cfg.backgroundEnabled || cfg.opacity < 0.35f
 
         val views = RemoteViews(context.packageName, R.layout.widget_now_brief_4x2)
-        views.setInt(R.id.widget_root, "setBackgroundResource", p.bgRes)
-        views.setInt(R.id.widget_left_tile, "setBackgroundResource", p.tileRes)
-        views.setInt(R.id.widget_right_tile, "setBackgroundResource", p.tileRes)
-        views.setInt(R.id.widget_refresh_btn, "setBackgroundResource", p.tileRes)
+        views.setImageViewBitmap(
+            R.id.widget_bg_image,
+            renderBackgroundBitmap(context, 320, 170, cfg, moment, isDark),
+        )
+        views.setInt(
+            R.id.widget_highlight_pill,
+            "setBackgroundResource",
+            if (useLightText) R.drawable.nb_widget_tile_dark else R.drawable.nb_widget_tile_light,
+        )
 
-        views.setTextViewText(R.id.widget_title, p.momentHeadline)
-        views.setTextColor(R.id.widget_title, p.primaryText)
-        views.setTextViewText(R.id.widget_subtitle, snap.vibe)
-        views.setTextColor(R.id.widget_subtitle, p.secondaryText)
-
-        // Left tile: Weather (shifts to tomorrow outlook in Evening/Night when available)
-        views.setTextViewText(R.id.widget_temp, if (snap.hasWeather) "${snap.tempC}°" else "—")
-        views.setTextColor(R.id.widget_temp, p.primaryText)
-        val hiLo = if (isEveningOrNight && snap.tomorrowHighC != null && snap.tomorrowLowC != null) {
-            "Tmr ↑${snap.tomorrowHighC}° / ↓${snap.tomorrowLowC}°"
-        } else if (snap.hasWeather) {
-            "↑${snap.highC}° / ↓${snap.lowC}°"
+        val tempHeader = if (snap.hasWeather) {
+            listOf("${snap.tempC}°", snap.city).filter { it.isNotBlank() }.joinToString(" · ")
         } else ""
-        views.setTextViewText(R.id.widget_weather_hi_lo, hiLo)
-        views.setTextColor(R.id.widget_weather_hi_lo, p.secondaryText)
+        views.setTextViewText(R.id.widget_temp, tempHeader)
+        views.setTextColor(R.id.widget_temp, secondaryInk)
 
-        val weatherDetail = if (isEveningOrNight && snap.tomorrowCondition.isNotBlank()) {
-            "Tomorrow · ${snap.tomorrowCondition}"
-        } else {
-            listOf(snap.condition, snap.city).filter { it.isNotBlank() }.joinToString(" · ")
-        }
-        views.setTextViewText(R.id.widget_weather_detail, weatherDetail.ifBlank { "Tap to refresh weather" })
-        views.setTextColor(R.id.widget_weather_detail, p.primaryText)
+        views.setTextViewText(R.id.widget_title, momentTitle(moment))
+        views.setTextColor(R.id.widget_title, primaryInk)
+        views.setTextViewText(R.id.widget_subtitle, snap.vibe.ifBlank { "Get today's highlights" })
+        views.setTextColor(R.id.widget_subtitle, secondaryInk)
 
-        // Right tile: Top moment-relevant card
-        views.setTextViewText(R.id.widget_card_badge, snap.highlightBadge)
-        views.setTextColor(R.id.widget_card_badge, p.accentText)
         views.setTextViewText(R.id.widget_card_title, snap.highlightTitle)
-        views.setTextColor(R.id.widget_card_title, p.primaryText)
+        views.setTextColor(R.id.widget_card_title, primaryInk)
         views.setTextViewText(R.id.widget_card_sub, snap.highlightSub)
-        views.setTextColor(R.id.widget_card_sub, p.secondaryText)
+        views.setTextColor(R.id.widget_card_sub, secondaryInk)
 
         views.setOnClickPendingIntent(R.id.widget_root, openAppPendingIntent(context, 402))
-        views.setOnClickPendingIntent(R.id.widget_refresh_btn, refreshPendingIntent(context))
         return views
     }
 }
@@ -365,7 +437,12 @@ abstract class BaseNowBriefWidgetProvider : AppWidgetProvider(), KoinComponent {
     private val briefRepository: NowBriefRepository by inject()
 
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
-        NowBriefWidgetUpdater.updateAll(context)
+        appWidgetIds.forEach { id -> NowBriefWidgetUpdater.updateSingleWidget(context, id) }
+    }
+
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        super.onDeleted(context, appWidgetIds)
+        appWidgetIds.forEach { id -> NowBriefWidgetCache.deleteStyleConfig(context, id) }
     }
 
     override fun onReceive(context: Context, intent: Intent) {

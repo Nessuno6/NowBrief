@@ -16,6 +16,13 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -43,8 +50,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -65,12 +71,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.health.connect.client.PermissionController
@@ -327,15 +338,17 @@ fun NowBriefRoot(
     val heroSubtitle = liveState.summary.greeting.ifBlank { "A calm look at what's ahead." }
 
     val cornerMenuButton: @Composable () -> Unit = {
+        val density = LocalDensity.current
+        val yOffsetPx = with(density) { 46.dp.roundToPx() }
         Box {
-            val btnBg = if (OneUi.colors.isDark) Color(0x99262A36) else Color(0xCCFCFCFF)
+            val btnBg = if (OneUi.colors.isDark) Color(0x99262A36) else Color(0xD9FCFCFF)
             Box(
                 Modifier
                     .size(38.dp)
                     .clip(CircleShape)
                     .background(btnBg)
                     .border(0.75.dp, OneUi.colors.glassRim, CircleShape)
-                    .recoilClickable(RecoilKind.Button, CircleShape) { showCornerMenu = true },
+                    .recoilClickable(RecoilKind.Button, CircleShape) { showCornerMenu = !showCornerMenu },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -345,33 +358,75 @@ fun NowBriefRoot(
                     modifier = Modifier.size(19.dp),
                 )
             }
-            DropdownMenu(
-                expanded = showCornerMenu,
-                onDismissRequest = { showCornerMenu = false },
-                modifier = Modifier.background(OneUi.colors.surface),
-            ) {
-                DropdownMenuItem(
-                    text = { Text("Content to include", style = OneUi.type.body, color = OneUi.colors.onSurface) },
-                    onClick = { showCornerMenu = false; activePage = PAGE_CONTENT_TO_INCLUDE },
-                )
-                DropdownMenuItem(
-                    text = { Text("Refresh now", style = OneUi.type.body, color = OneUi.colors.onSurface) },
-                    onClick = { showCornerMenu = false; cardActions.onRefresh() },
-                )
-                DropdownMenuItem(
-                    text = { Text(if (isNowBarRunning) "Turn off Now Bar pill" else "Turn on Now Bar pill", style = OneUi.type.body, color = OneUi.colors.onSurface) },
-                    onClick = { showCornerMenu = false; toggleNowBar(!isNowBarRunning) },
-                )
-                if (dismissedToday.isNotEmpty()) {
-                    DropdownMenuItem(
-                        text = { Text("Restore hidden cards", style = OneUi.type.body, color = OneUi.colors.onSurface) },
-                        onClick = { showCornerMenu = false; scope.launch { dataStoreRepo.clearDismissedBriefCardsToday() } },
-                    )
+            if (showCornerMenu) {
+                Popup(
+                    alignment = Alignment.TopEnd,
+                    offset = IntOffset(0, yOffsetPx),
+                    onDismissRequest = { showCornerMenu = false },
+                    properties = PopupProperties(focusable = true),
+                ) {
+                    val c = OneUi.colors
+                    val menuFill = if (c.isDark) Color(0xEB222530) else Color(0xF5FCFCFF)
+                    val menuRim = if (c.isDark) Color(0x26FFFFFF) else Color(0x14000000)
+                    var visible by remember { mutableStateOf(false) }
+                    LaunchedEffect(Unit) { visible = true }
+
+                    AnimatedVisibility(
+                        visible = visible,
+                        enter = fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) +
+                            scaleIn(
+                                initialScale = 0.88f,
+                                transformOrigin = TransformOrigin(0.95f, 0f),
+                                animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
+                            ),
+                        exit = fadeOut() + scaleOut(targetScale = 0.9f, transformOrigin = TransformOrigin(0.95f, 0f)),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .width(236.dp)
+                                .shadow(
+                                    elevation = 8.dp,
+                                    shape = OneUiShapes.Card,
+                                    ambientColor = OneUiGray.G100.copy(alpha = 0.08f),
+                                    spotColor = OneUiGray.G100.copy(alpha = 0.14f),
+                                )
+                                .clip(OneUiShapes.Card)
+                                .background(menuFill)
+                                .border(0.75.dp, menuRim, OneUiShapes.Card)
+                                .padding(vertical = 8.dp),
+                        ) {
+                            OneUiPopupMenuRow(
+                                iconRes = R.drawable.oui_ic_category_mode,
+                                title = "Content to include",
+                                onClick = { showCornerMenu = false; activePage = PAGE_CONTENT_TO_INCLUDE },
+                            )
+                            OneUiPopupMenuRow(
+                                iconRes = R.drawable.nb_ic_refresh,
+                                title = "Refresh now",
+                                onClick = { showCornerMenu = false; cardActions.onRefresh() },
+                            )
+                            OneUiPopupMenuRow(
+                                iconRes = R.drawable.oui_ic_notifications_sound,
+                                title = if (isNowBarRunning) "Now Bar pill · On" else "Now Bar pill · Off",
+                                accentText = isNowBarRunning,
+                                onClick = { showCornerMenu = false; toggleNowBar(!isNowBarRunning) },
+                            )
+                            if (dismissedToday.isNotEmpty()) {
+                                OneUiPopupMenuRow(
+                                    iconRes = R.drawable.oui_ic_category_display,
+                                    title = "Restore hidden cards",
+                                    onClick = { showCornerMenu = false; scope.launch { dataStoreRepo.clearDismissedBriefCardsToday() } },
+                                )
+                            }
+                            OneUiPopupMenuRow(
+                                iconRes = R.drawable.oui_tw_ic_ab_setting_mtrl,
+                                title = "Settings",
+                                showDivider = false,
+                                onClick = { showCornerMenu = false; openSettings() },
+                            )
+                        }
+                    }
                 }
-                DropdownMenuItem(
-                    text = { Text("Settings", style = OneUi.type.body, color = OneUi.colors.onSurface) },
-                    onClick = { showCornerMenu = false; openSettings() },
-                )
             }
         }
     }
@@ -638,6 +693,49 @@ fun NowBriefRoot(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun OneUiPopupMenuRow(
+    iconRes: Int,
+    title: String,
+    accentText: Boolean = false,
+    showDivider: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val c = OneUi.colors
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp)
+                .clip(OneUiShapes.TileSmall)
+                .recoilClickable(RecoilKind.List, OneUiShapes.TileSmall, onClick = onClick)
+                .padding(horizontal = 12.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(
+                painter = painterResource(iconRes),
+                contentDescription = null,
+                tint = if (accentText) c.accent else c.onSurfaceVariant,
+                modifier = Modifier.size(19.dp),
+            )
+            Text(
+                text = title,
+                style = OneUi.type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+                color = if (accentText) c.accent else c.onSurface,
+                maxLines = 1,
+            )
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 50.dp, end = 18.dp),
+                thickness = 0.5.dp,
+                color = c.divider,
+            )
         }
     }
 }
