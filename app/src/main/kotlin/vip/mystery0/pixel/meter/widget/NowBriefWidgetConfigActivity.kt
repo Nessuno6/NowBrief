@@ -217,14 +217,14 @@ private fun WidgetSettingsScreen(
                         }
                     } else {
                         Column(
-                            Modifier.fillMaxSize().padding(16.dp),
+                            Modifier.fillMaxSize().padding(14.dp),
                         ) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                                Image(painterResource(R.drawable.nb_widget_sunrise_badge), null, Modifier.size(42.dp))
+                                Image(painterResource(R.drawable.nb_widget_sunrise_badge), null, Modifier.size(34.dp))
                                 if (widgetKind == "4x2" && snapshot.hasWeather) {
                                     Text(
                                         "${snapshot.tempC}° · ${snapshot.city}",
-                                        style = OneUi.type.caption.copy(fontWeight = FontWeight.SemiBold),
+                                        style = OneUi.type.caption.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
                                         color = previewSecondaryInk,
                                     )
                                 }
@@ -232,14 +232,14 @@ private fun WidgetSettingsScreen(
                             Spacer(Modifier.weight(1f))
                             Text(
                                 text = "Now brief",
-                                style = OneUi.type.listPrimary.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold),
+                                style = OneUi.type.listPrimary.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
                                 color = previewPrimaryInk,
                                 maxLines = 1,
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
                                 text = snapshot.vibe.ifBlank { "Get today's highlights" },
-                                style = OneUi.type.caption.copy(fontSize = 12.5.sp),
+                                style = OneUi.type.caption.copy(fontSize = 11.sp),
                                 color = previewSecondaryInk,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,

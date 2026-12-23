@@ -12,15 +12,15 @@
         android:scaleType="fitXY"
         android:src="@drawable/nb_widget_bg_morning" />
 
-    <!-- Serene minimalist One UI 9 4x2 Now Brief card -->
+    <!-- Serene minimalist One UI 9 4x2 Now Brief card (Samsung One UI Sans `sec`) -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:orientation="vertical"
-        android:paddingStart="18dp"
-        android:paddingEnd="18dp"
-        android:paddingTop="16dp"
-        android:paddingBottom="16dp">
+        android:paddingStart="16dp"
+        android:paddingEnd="16dp"
+        android:paddingTop="14dp"
+        android:paddingBottom="14dp">
 
         <!-- Top Row: Iconic Sunrise Emblem + Quiet Live Temperature -->
         <LinearLayout
@@ -31,8 +31,8 @@
 
             <ImageView
                 android:id="@+id/widget_sunrise_icon"
-                android:layout_width="42dp"
-                android:layout_height="42dp"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
                 android:contentDescription="Now brief"
                 android:src="@drawable/nb_widget_sunrise_badge" />
 
@@ -46,10 +46,11 @@
                 android:id="@+id/widget_temp"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:fontFamily="sec"
                 android:text="8° · Rimini"
                 android:textColor="#B8141820"
-                android:textSize="13sp"
-                android:textStyle="bold" />
+                android:textFontWeight="600"
+                android:textSize="11.5sp" />
         </LinearLayout>
 
         <LinearLayout
@@ -77,11 +78,12 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:ellipsize="end"
+                    android:fontFamily="sec"
                     android:maxLines="1"
                     android:text="Now brief"
                     android:textColor="#FF141820"
-                    android:textSize="19sp"
-                    android:textStyle="bold" />
+                    android:textFontWeight="600"
+                    android:textSize="15sp" />
 
                 <TextView
                     android:id="@+id/widget_subtitle"
@@ -89,10 +91,12 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
                     android:ellipsize="end"
+                    android:fontFamily="sec"
                     android:maxLines="2"
                     android:text="Get today's highlights"
                     android:textColor="#BA141820"
-                    android:textSize="13sp" />
+                    android:textFontWeight="400"
+                    android:textSize="11.5sp" />
             </LinearLayout>
 
             <LinearLayout
@@ -101,33 +105,36 @@
                 android:layout_height="wrap_content"
                 android:background="@drawable/nb_widget_tile_light"
                 android:orientation="vertical"
-                android:paddingStart="12dp"
-                android:paddingEnd="12dp"
-                android:paddingTop="8dp"
-                android:paddingBottom="8dp">
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:paddingTop="7dp"
+                android:paddingBottom="7dp">
 
                 <TextView
                     android:id="@+id/widget_card_title"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:ellipsize="end"
+                    android:fontFamily="sec"
                     android:maxEms="9"
                     android:maxLines="1"
                     android:text="Overcast"
                     android:textColor="#FF141820"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
+                    android:textFontWeight="600"
+                    android:textSize="11sp" />
 
                 <TextView
                     android:id="@+id/widget_card_sub"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:ellipsize="end"
+                    android:fontFamily="sec"
                     android:maxEms="9"
                     android:maxLines="1"
                     android:text="↑9° / ↓6°"
                     android:textColor="#99141820"
-                    android:textSize="11sp" />
+                    android:textFontWeight="400"
+                    android:textSize="10sp" />
             </LinearLayout>
         </LinearLayout>
     </LinearLayout>

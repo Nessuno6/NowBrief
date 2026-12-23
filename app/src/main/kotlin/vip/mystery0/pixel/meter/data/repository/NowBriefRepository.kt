@@ -225,35 +225,56 @@ class NowBriefRepository(
     suspend fun refreshAll() {
         _briefState.value = _briefState.value.copy(isLoading = true, error = null)
         try {
-            val (weather, news, siSnap, aiStatus) = coroutineScope {
+            coroutineScope {
                 val weatherJob = async { fetchWeather() }
                 val siJob = async { siClient.fetchBriefSnapshot() }
                 val aiStatusJob = async { aiCoreEngine.inspectStatus() }
-                val w = weatherJob.await()
+                val weather = weatherJob.await()
                 val newsJob = async { fetchNews() }
-                Quad(w, newsJob.await(), siJob.await(), aiStatusJob.await())
-            }
+                val siSnap = siJob.await()
+                aiStatusJob.await()
 
-            val telemetry = telemetryCollector.collect(siSnap, weather, triggerBesRefresh = true)
-            val (summary, engineLabel) = generateOnDeviceBrief(weather, news, siSnap)
-            val focus = generateDailyFocus(weather, siSnap)
+                val telemetry = telemetryCollector.collect(siSnap, weather, triggerBesRefresh = true)
+                val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+                val quickFallback = buildDeterministicFallbackSummary(weather, _briefState.value.news, siSnap, hour)
 
-            val newState = BriefState(
-                summary = summary.copy(focus = focus),
-                weather = weather,
-                news = news,
-                siSnapshot = siSnap,
-                telemetry = telemetry,
-                aiCoreStatus = aiCoreEngine.status.value,
-                aiEngineLabel = engineLabel,
-                isLoading = false,
-                lastUpdated = System.currentTimeMillis(),
-            )
-            _briefState.value = newState
-            runCatching {
-                val enabledCats = dataStore.enabledBriefCategories.first()
-                com.kakao.taxi.widget.NowBriefWidgetCache.saveFromBriefState(context, newState, enabledCats)
-                com.kakao.taxi.widget.NowBriefWidgetUpdater.updateAll(context)
+                // Stage 1 (fast): emit Weather, Events, BES batteries & Wellbeing immediately while News + Gemini Nano finish
+                if (_briefState.value.lastUpdated == 0L) {
+                    _briefState.value = BriefState(
+                        summary = quickFallback,
+                        weather = weather,
+                        news = _briefState.value.news,
+                        siSnapshot = siSnap,
+                        telemetry = telemetry,
+                        aiCoreStatus = aiCoreEngine.status.value,
+                        aiEngineLabel = "Gemini Nano · AICore",
+                        isLoading = true,
+                        lastUpdated = System.currentTimeMillis(),
+                    )
+                }
+
+                // Stage 2: finish RSS News + On-Device AICore summary + Spotify artwork seamlessly
+                val news = newsJob.await()
+                val (summary, engineLabel) = generateOnDeviceBrief(weather, news, siSnap)
+                val focus = generateDailyFocus(weather, siSnap)
+
+                val newState = BriefState(
+                    summary = summary.copy(focus = focus),
+                    weather = weather,
+                    news = news,
+                    siSnapshot = siSnap,
+                    telemetry = telemetry,
+                    aiCoreStatus = aiCoreEngine.status.value,
+                    aiEngineLabel = engineLabel,
+                    isLoading = false,
+                    lastUpdated = System.currentTimeMillis(),
+                )
+                _briefState.value = newState
+                runCatching {
+                    val enabledCats = dataStore.enabledBriefCategories.first()
+                    com.kakao.taxi.widget.NowBriefWidgetCache.saveFromBriefState(context, newState, enabledCats)
+                    com.kakao.taxi.widget.NowBriefWidgetUpdater.updateAll(context)
+                }
             }
         } catch (e: Exception) {
             Log.e(TAG, "refreshAll error", e)

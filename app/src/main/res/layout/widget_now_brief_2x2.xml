@@ -13,20 +13,20 @@
         android:scaleType="fitXY"
         android:src="@drawable/nb_widget_bg_morning" />
 
-    <!-- Exact minimalist One UI 9 2x2 Now Brief layout -->
+    <!-- Exact minimalist One UI 9 2x2 Now Brief layout (Samsung One UI Sans `sec`, compact proportions) -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:orientation="vertical"
-        android:paddingStart="16dp"
-        android:paddingEnd="16dp"
-        android:paddingTop="15dp"
-        android:paddingBottom="16dp">
+        android:paddingStart="14dp"
+        android:paddingEnd="14dp"
+        android:paddingTop="14dp"
+        android:paddingBottom="14dp">
 
         <ImageView
             android:id="@+id/widget_sunrise_icon"
-            android:layout_width="42dp"
-            android:layout_height="42dp"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
             android:contentDescription="Now brief"
             android:src="@drawable/nb_widget_sunrise_badge" />
 
@@ -41,11 +41,12 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:ellipsize="end"
+            android:fontFamily="sec"
             android:maxLines="1"
             android:text="Now brief"
             android:textColor="#FF141820"
-            android:textSize="17sp"
-            android:textStyle="bold" />
+            android:textFontWeight="600"
+            android:textSize="13.5sp" />
 
         <TextView
             android:id="@+id/widget_subtitle"
@@ -53,9 +54,11 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
             android:ellipsize="end"
+            android:fontFamily="sec"
             android:maxLines="2"
             android:text="Get today's highlights"
             android:textColor="#BA141820"
-            android:textSize="12.5sp" />
+            android:textFontWeight="400"
+            android:textSize="10.5sp" />
     </LinearLayout>
 </FrameLayout>

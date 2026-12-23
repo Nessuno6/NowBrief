@@ -12,21 +12,21 @@
         android:scaleType="fitXY"
         android:src="@drawable/nb_widget_bg_morning" />
 
-    <!-- Serene minimalist One UI 9 4x1 Now Brief pill -->
+    <!-- Serene minimalist One UI 9 4x1 Now Brief banner (Samsung One UI Sans `sec`) -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="16dp"
-        android:paddingEnd="16dp"
-        android:paddingTop="10dp"
-        android:paddingBottom="10dp">
+        android:paddingStart="14dp"
+        android:paddingEnd="14dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="8dp">
 
         <ImageView
             android:id="@+id/widget_sunrise_icon"
-            android:layout_width="38dp"
-            android:layout_height="38dp"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
             android:contentDescription="Now brief"
             android:src="@drawable/nb_widget_sunrise_badge" />
 
@@ -34,7 +34,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:layout_marginStart="12dp"
+            android:layout_marginStart="11dp"
             android:layout_marginEnd="10dp"
             android:orientation="vertical">
 
@@ -43,11 +43,12 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
+                android:fontFamily="sec"
                 android:maxLines="1"
                 android:text="Now brief"
                 android:textColor="#FF141820"
-                android:textSize="16sp"
-                android:textStyle="bold" />
+                android:textFontWeight="600"
+                android:textSize="13.5sp" />
 
             <TextView
                 android:id="@+id/widget_subtitle"
@@ -55,19 +56,22 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="1dp"
                 android:ellipsize="end"
+                android:fontFamily="sec"
                 android:maxLines="1"
                 android:text="Get today's highlights"
                 android:textColor="#BA141820"
-                android:textSize="12.5sp" />
+                android:textFontWeight="400"
+                android:textSize="11sp" />
         </LinearLayout>
 
         <TextView
             android:id="@+id/widget_temp"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:fontFamily="sec-num"
             android:text="8°"
             android:textColor="#FF141820"
-            android:textSize="17sp"
-            android:textStyle="bold" />
+            android:textFontWeight="600"
+            android:textSize="15sp" />
     </LinearLayout>
 </FrameLayout>

@@ -160,6 +160,7 @@ fun NowBriefRoot(
     var selectedNewsCategory by rememberSaveable { mutableStateOf("All") }
     var showCustomCardsDialog by rememberSaveable { mutableStateOf(false) }
     var showCornerMenu by remember { mutableStateOf(false) }
+    var isUserPullRefreshing by remember { mutableStateOf(false) }
     var waterCups by rememberSaveable { mutableIntStateOf(0) }
     var hcPermissionsGranted by remember { mutableStateOf(false) }
     var isNowBarRunning by remember { mutableStateOf(isServiceRunning(context, NowBriefService::class.java)) }
@@ -462,13 +463,23 @@ fun NowBriefRoot(
                     val navBottom = if (isTablet) 0.dp else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                     val pullState = rememberPullToRefreshState()
                     PullToRefreshBox(
-                        isRefreshing = liveState.isLoading,
-                        onRefresh = cardActions.onRefresh,
+                        isRefreshing = isUserPullRefreshing,
+                        onRefresh = {
+                            scope.launch {
+                                isUserPullRefreshing = true
+                                try {
+                                    briefRepo.refreshAll()
+                                    healthRepo.snapshot()
+                                } finally {
+                                    isUserPullRefreshing = false
+                                }
+                            }
+                        },
                         state = pullState,
                         indicator = {
                             OneUiPullToRefreshIndicator(
                                 state = pullState,
-                                isRefreshing = liveState.isLoading,
+                                isRefreshing = isUserPullRefreshing,
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
                                     .then(if (!isTablet) Modifier.statusBarsPadding() else Modifier),
@@ -517,13 +528,10 @@ fun NowBriefRoot(
                             }
 
                             if (liveState.isLoading && liveState.lastUpdated == 0L) {
-                                item(key = "nb-initial-load") {
-                                    Box(
-                                        Modifier.fillMaxWidth().padding(vertical = 48.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        OneUiDotSpinner(size = 34.dp, spinning = true)
-                                    }
+                                // Match Samsung Now Brief frame 00:01: serene open pastel gradient while
+                                // the greeting sweeps with Galaxy AI colours — zero duplicate spinners!
+                                item(key = "nb-initial-space") {
+                                    Spacer(Modifier.height(120.dp))
                                 }
                             } else if (isTablet && relevantCards.size >= 2) {
                                 // Height-balanced 2-column greedy masonry with One UI staggered reveal
@@ -559,15 +567,17 @@ fun NowBriefRoot(
                                 }
                             }
 
-                            item(key = "nb-quiet-footer") {
-                                Spacer(Modifier.height(26.dp))
-                                BriefQuietFooterCard(
-                                    state = liveState,
-                                    isNowBarActive = isNowBarRunning,
-                                    onToggleNowBar = ::toggleNowBar,
-                                    onDownloadAiCore = cardActions.onDownloadAiCore,
-                                    onOpenContentToInclude = cardActions.onOpenContentToInclude,
-                                )
+                            if (liveState.lastUpdated > 0L) {
+                                item(key = "nb-quiet-footer") {
+                                    Spacer(Modifier.height(26.dp))
+                                    BriefQuietFooterCard(
+                                        state = liveState,
+                                        isNowBarActive = isNowBarRunning,
+                                        onToggleNowBar = ::toggleNowBar,
+                                        onDownloadAiCore = cardActions.onDownloadAiCore,
+                                        onOpenContentToInclude = cardActions.onOpenContentToInclude,
+                                    )
+                                }
                             }
                         }
                     }
