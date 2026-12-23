@@ -96,8 +96,13 @@ class SettingsViewModel(
         viewModelScope.launch { dataStoreRepo.setBriefCategoryEnabled(key, enabled) }
     }
 
-    fun addCustomBriefCard(title: String, leadText: String, body: String) {
-        viewModelScope.launch { dataStoreRepo.addCustomBriefCard(title, leadText, body) }
+    fun addCustomBriefCard(
+        title: String,
+        leadText: String,
+        body: String,
+        schedule: com.kakao.taxi.data.model.CustomCardSchedule = com.kakao.taxi.data.model.CustomCardSchedule.ALWAYS,
+    ) {
+        viewModelScope.launch { dataStoreRepo.addCustomBriefCard(title, leadText, body, schedule) }
     }
 
     fun deleteCustomBriefCard(id: String) {

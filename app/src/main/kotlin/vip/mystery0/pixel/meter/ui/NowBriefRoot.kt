@@ -125,6 +125,7 @@ fun NowBriefRoot(
     val healthSnapshot by healthRepo.liveSnapshot.collectAsState()
     val enabledCategories by dataStoreRepo.enabledBriefCategories.collectAsState(initial = BriefCategory.defaultEnabledKeys)
     val customCards by dataStoreRepo.customBriefCards.collectAsState(initial = emptyList())
+    val dismissedToday by dataStoreRepo.dismissedBriefCardsToday.collectAsState(initial = emptySet())
     val speed by viewModel.currentSpeed.collectAsState()
     val speedUnit by viewModel.speedUnit.collectAsState()
     val compactSpeed by viewModel.isCompactSpeedTextEnabled.collectAsState(initial = false)
@@ -308,16 +309,10 @@ fun NowBriefRoot(
             Toast.makeText(context, "Prompt copied — paste into Gemini or Nano Banana", Toast.LENGTH_SHORT).show()
             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://gemini.google.com/app"))) }
         },
+        onDismissForToday = { key ->
+            scope.launch { dataStoreRepo.dismissBriefCardForToday(key) }
+        },
     )
-
-    val relevantCards = remember(liveState, healthSnapshot, enabledCategories, customCards) {
-        BriefRelevanceEngine.selectRelevantCards(
-            state = liveState,
-            health = healthSnapshot,
-            enabledCategories = enabledCategories,
-            customCards = customCards,
-        )
-    }
 
     val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
     val heroTitle = briefHeadlineForHour(hour)
@@ -359,6 +354,12 @@ fun NowBriefRoot(
                     text = { Text(if (isNowBarRunning) "Turn off Now Bar pill" else "Turn on Now Bar pill", style = OneUi.type.body, color = OneUi.colors.onSurface) },
                     onClick = { showCornerMenu = false; toggleNowBar(!isNowBarRunning) },
                 )
+                if (dismissedToday.isNotEmpty()) {
+                    DropdownMenuItem(
+                        text = { Text("Restore hidden cards", style = OneUi.type.body, color = OneUi.colors.onSurface) },
+                        onClick = { showCornerMenu = false; scope.launch { dataStoreRepo.clearDismissedBriefCardsToday() } },
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text("Settings", style = OneUi.type.body, color = OneUi.colors.onSurface) },
                     onClick = { showCornerMenu = false; openSettings() },
@@ -369,6 +370,17 @@ fun NowBriefRoot(
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val isTablet = maxWidth >= 600.dp
+        val relevantCards = remember(liveState, healthSnapshot, enabledCategories, customCards, isTablet, dismissedToday, updateInfo) {
+            BriefRelevanceEngine.selectRelevantCards(
+                state = liveState,
+                health = healthSnapshot,
+                enabledCategories = enabledCategories,
+                customCards = customCards,
+                isTablet = isTablet,
+                dismissedKeysToday = dismissedToday,
+                hasAppUpdate = updateInfo != null,
+            )
+        }
 
         val mainBriefContent: @Composable () -> Unit = {
             OneUiBriefAtmosphere {
@@ -578,7 +590,7 @@ fun NowBriefRoot(
     if (showCustomCardsDialog) {
         CustomCardsManagerDialog(
             cards = customCards,
-            onAddCard = { title, lead, body -> scope.launch { dataStoreRepo.addCustomBriefCard(title, lead, body) } },
+            onAddCard = { title, lead, body, sched -> scope.launch { dataStoreRepo.addCustomBriefCard(title, lead, body, sched) } },
             onDeleteCard = { id -> scope.launch { dataStoreRepo.deleteCustomBriefCard(id) } },
             onDismiss = { showCustomCardsDialog = false },
         )

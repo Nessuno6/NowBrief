@@ -115,10 +115,12 @@ class DataStoreRepository(private val dataStore: DataStore<Preferences>) {
         // Stealth mode — app icon hidden from launcher, accessed via QS tile
         val KEY_STEALTH_MODE = booleanPreferencesKey("key_stealth_mode")
 
-        // Samsung Now Brief "Content to include" categories + Custom cards + BES consent
+        // Samsung Now Brief "Content to include" categories + Custom cards + BES consent + daily dismissals
         val KEY_DISABLED_BRIEF_CATEGORIES = stringSetPreferencesKey("key_disabled_brief_categories")
         val KEY_CUSTOM_BRIEF_CARDS = stringPreferencesKey("key_custom_brief_cards")
         val KEY_BES_BATTERY_CONSENT = booleanPreferencesKey("key_bes_battery_consent")
+        val KEY_DISMISSED_CARDS_DATE = stringPreferencesKey("key_dismissed_cards_date")
+        val KEY_DISMISSED_CARDS_KEYS = stringSetPreferencesKey("key_dismissed_cards_keys")
     }
 
     val isLiveUpdateEnabled: Flow<Boolean> = dataStore.data
@@ -820,11 +822,42 @@ class DataStoreRepository(private val dataStore: DataStore<Preferences>) {
         }
     }
 
+    val dismissedBriefCardsToday: Flow<Set<String>> = dataStore.data.map { prefs ->
+        val savedDate = prefs[KEY_DISMISSED_CARDS_DATE].orEmpty()
+        if (savedDate == todayDateStr()) prefs[KEY_DISMISSED_CARDS_KEYS].orEmpty() else emptySet()
+    }
+
+    suspend fun dismissBriefCardForToday(stableKey: String) {
+        dataStore.edit { p ->
+            val today = todayDateStr()
+            val existing = if (p[KEY_DISMISSED_CARDS_DATE] == today) {
+                p[KEY_DISMISSED_CARDS_KEYS].orEmpty().toMutableSet()
+            } else {
+                mutableSetOf()
+            }
+            existing.add(stableKey)
+            p[KEY_DISMISSED_CARDS_DATE] = today
+            p[KEY_DISMISSED_CARDS_KEYS] = existing
+        }
+    }
+
+    suspend fun clearDismissedBriefCardsToday() {
+        dataStore.edit { p ->
+            p[KEY_DISMISSED_CARDS_DATE] = todayDateStr()
+            p[KEY_DISMISSED_CARDS_KEYS] = emptySet()
+        }
+    }
+
     val customBriefCards: Flow<List<CustomBriefCard>> = dataStore.data.map { prefs ->
         parseCustomCards(prefs[KEY_CUSTOM_BRIEF_CARDS].orEmpty())
     }
 
-    suspend fun addCustomBriefCard(title: String, leadText: String, body: String) {
+    suspend fun addCustomBriefCard(
+        title: String,
+        leadText: String,
+        body: String,
+        schedule: com.kakao.taxi.data.model.CustomCardSchedule = com.kakao.taxi.data.model.CustomCardSchedule.ALWAYS,
+    ) {
         dataStore.edit { p ->
             val existing = parseCustomCards(p[KEY_CUSTOM_BRIEF_CARDS].orEmpty()).toMutableList()
             existing.add(
@@ -833,6 +866,7 @@ class DataStoreRepository(private val dataStore: DataStore<Preferences>) {
                     title = title.trim(),
                     leadText = leadText.trim().ifBlank { "Your custom brief note." },
                     body = body.trim(),
+                    schedule = schedule,
                 )
             )
             p[KEY_CUSTOM_BRIEF_CARDS] = serializeCustomCards(existing)
@@ -859,6 +893,7 @@ class DataStoreRepository(private val dataStore: DataStore<Preferences>) {
                     title = title,
                     leadText = o.optString("leadText", "Your custom brief note."),
                     body = o.optString("body", ""),
+                    schedule = com.kakao.taxi.data.model.CustomCardSchedule.fromKey(o.optString("schedule", "always")),
                 )
             }
         }.getOrDefault(emptyList())
@@ -873,6 +908,7 @@ class DataStoreRepository(private val dataStore: DataStore<Preferences>) {
                     put("title", c.title)
                     put("leadText", c.leadText)
                     put("body", c.body)
+                    put("schedule", c.schedule.key)
                 }
             )
         }

@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
@@ -32,6 +34,7 @@ import androidx.compose.ui.window.Dialog
 import com.kakao.taxi.R
 import com.kakao.taxi.data.model.BriefCategory
 import com.kakao.taxi.data.model.CustomBriefCard
+import com.kakao.taxi.data.model.CustomCardSchedule
 import com.kakao.taxi.oneui.OneUi
 import com.kakao.taxi.oneui.OneUiCapsuleButton
 import com.kakao.taxi.oneui.OneUiCardGroup
@@ -40,6 +43,8 @@ import com.kakao.taxi.oneui.OneUiListRow
 import com.kakao.taxi.oneui.OneUiShapes
 import com.kakao.taxi.oneui.OneUiSwitch
 import com.kakao.taxi.oneui.OneUiTextButton
+import com.kakao.taxi.oneui.RecoilKind
+import com.kakao.taxi.oneui.recoilClickable
 
 /**
  * Exact Samsung One UI 9 "Content to include" screen matching the user's reference screenshot:
@@ -168,13 +173,14 @@ private fun CategoryToggleRow(
 @Composable
 fun CustomCardsManagerDialog(
     cards: List<CustomBriefCard>,
-    onAddCard: (title: String, leadText: String, body: String) -> Unit,
+    onAddCard: (title: String, leadText: String, body: String, schedule: CustomCardSchedule) -> Unit,
     onDeleteCard: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var title by remember { mutableStateOf("") }
     var lead by remember { mutableStateOf("") }
     var body by remember { mutableStateOf("") }
+    var schedule by remember { mutableStateOf(CustomCardSchedule.ALWAYS) }
 
     Dialog(onDismissRequest = onDismiss) {
         Column(
@@ -195,9 +201,11 @@ fun CustomCardsManagerDialog(
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(card.title, style = OneUi.type.body, color = OneUi.colors.onSurface)
-                            if (card.body.isNotBlank()) {
-                                Text(card.body, style = OneUi.type.caption, color = OneUi.colors.onSurfaceVariant, maxLines = 1)
-                            }
+                            val sub = listOfNotNull(
+                                card.schedule.label,
+                                card.body.takeIf { it.isNotBlank() },
+                            ).joinToString(" · ")
+                            Text(sub, style = OneUi.type.caption, color = OneUi.colors.onSurfaceVariant, maxLines = 1)
                         }
                         OneUiTextButton("Remove") { onDeleteCard(card.id) }
                     }
@@ -223,14 +231,37 @@ fun CustomCardsManagerDialog(
                 label = { Text("Card content") },
                 modifier = Modifier.fillMaxWidth(),
             )
+            Text("When to show", style = OneUi.type.caption, color = OneUi.colors.onSurfaceVariant)
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CustomCardSchedule.entries.forEach { opt ->
+                    val selected = opt == schedule
+                    Box(
+                        Modifier
+                            .clip(CircleShape)
+                            .background(if (selected) OneUi.colors.accent else OneUi.colors.surfaceContainer)
+                            .recoilClickable(RecoilKind.Button, CircleShape) { schedule = opt }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            opt.label,
+                            style = OneUi.type.caption,
+                            color = if (selected) OneUiGray.G01 else OneUi.colors.onSurface,
+                        )
+                    }
+                }
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 OneUiTextButton("Close", onClick = onDismiss)
                 Spacer(Modifier.width(8.dp))
                 OneUiCapsuleButton("Add card", emphasized = true, enabled = title.isNotBlank()) {
-                    onAddCard(title, lead, body)
+                    onAddCard(title, lead, body, schedule)
                     title = ""
                     lead = ""
                     body = ""
+                    schedule = CustomCardSchedule.ALWAYS
                 }
             }
         }

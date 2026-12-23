@@ -25,11 +25,28 @@ enum class BriefCategory(val key: String, val label: String) {
     }
 }
 
+enum class CustomCardSchedule(val key: String, val label: String) {
+    ALWAYS("always", "Always"),
+    MORNING("morning", "Morning"),
+    AFTERNOON("afternoon", "Afternoon"),
+    EVENING("evening", "Evening"),
+    NIGHT("night", "Night"),
+    WEEKDAYS("weekdays", "Weekdays"),
+    WEEKENDS("weekends", "Weekends"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): CustomCardSchedule =
+            entries.firstOrNull { it.key.equals(key, ignoreCase = true) } ?: ALWAYS
+    }
+}
+
 data class CustomBriefCard(
     val id: String,
     val title: String,
     val leadText: String,
     val body: String,
+    val schedule: CustomCardSchedule = CustomCardSchedule.ALWAYS,
 )
 
 data class AppScreenUsage(
@@ -37,16 +54,26 @@ data class AppScreenUsage(
     val minutes: Long,
 )
 
+data class DailyScreenMinutes(
+    val dayLetter: String,
+    val minutes: Long,
+)
+
 data class DigitalWellbeingSnapshot(
     val hasUsagePermission: Boolean = false,
     val totalMinutesToday: Long = 0L,
     val topApps: List<AppScreenUsage> = emptyList(),
+    val weeklyDailyAverageMinutes: Long = 0L,
+    val weeklyBars: List<DailyScreenMinutes> = emptyList(),
+    val youtubeMinutesToday: Long = 0L,
 )
 
 data class WearableBatteryItem(
     val deviceName: String,
     val batteryPercent: Int,
     val isCar: Boolean = false,
+    val isConnected: Boolean = false,
+    val isAudioDevice: Boolean = false,
 )
 
 data class DeviceManagementSnapshot(
@@ -103,6 +130,9 @@ data class BriefExtendedTelemetry(
     val wearables: List<WearableBatteryItem> = emptyList(),
     val besSnapshot: BesDevicesSnapshot = BesDevicesSnapshot(),
     val carDevices: List<WearableBatteryItem> = emptyList(),
+    val carNotifications: List<SiContextItem> = emptyList(),
+    val isCarActivelyConnected: Boolean = false,
+    val hasActiveAudioAccessory: Boolean = false,
     val hasBluetoothPermission: Boolean = false,
     val deviceManagement: DeviceManagementSnapshot = DeviceManagementSnapshot(),
     val travelItems: List<SiContextItem> = emptyList(),
@@ -112,6 +142,7 @@ data class BriefExtendedTelemetry(
     val galleryStories: List<SiContextItem> = emptyList(),
     val trafficNote: String = "",
     val trafficDestination: String = "",
+    val trafficEventTimestampMs: Long = 0L,
     val youtubePicks: List<YouTubePick> = emptyList(),
     val nanoBananaPrompt: String = "",
 )

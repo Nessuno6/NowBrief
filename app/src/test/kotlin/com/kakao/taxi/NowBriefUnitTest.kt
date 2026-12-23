@@ -8,9 +8,16 @@ import com.kakao.taxi.data.model.BesDevicesSnapshot
 import com.kakao.taxi.data.model.BriefCategory
 import com.kakao.taxi.data.model.BriefExtendedTelemetry
 import com.kakao.taxi.data.model.BriefState
+import com.kakao.taxi.data.model.CustomBriefCard
+import com.kakao.taxi.data.model.CustomCardSchedule
+import com.kakao.taxi.data.model.DailyScreenMinutes
+import com.kakao.taxi.data.model.DigitalWellbeingSnapshot
 import com.kakao.taxi.data.model.SiConnectionStatus
 import com.kakao.taxi.data.model.SiContextItem
 import com.kakao.taxi.data.model.SystemIntelligenceSnapshot
+import com.kakao.taxi.data.model.WearableBatteryItem
+import com.kakao.taxi.data.model.YouTubePick
+import com.kakao.taxi.data.repository.BriefTelemetryCollector
 import com.kakao.taxi.data.repository.HealthConnectRepository
 import com.kakao.taxi.data.repository.NowBriefRepository
 import com.kakao.taxi.updater.GitHubUpdater
@@ -26,12 +33,12 @@ class NowBriefUnitTest {
 
     @Test
     fun `isNewerVersion compares semantic versions accurately`() {
-        assertTrue(GitHubUpdater.isNewerVersion("3.4.0", "3.3.0"))
-        assertTrue(GitHubUpdater.isNewerVersion("v4.0.0", "3.3.0"))
-        assertTrue(GitHubUpdater.isNewerVersion("3.4.0", "3.4.0-beta.1"))
-        assertFalse(GitHubUpdater.isNewerVersion("3.4.0", "3.4.0"))
-        assertFalse(GitHubUpdater.isNewerVersion("3.2.9", "3.3.0"))
-        assertFalse(GitHubUpdater.isNewerVersion("3.4.0-beta.1", "3.4.0"))
+        assertTrue(GitHubUpdater.isNewerVersion("3.5.0", "3.4.0"))
+        assertTrue(GitHubUpdater.isNewerVersion("v4.0.0", "3.4.0"))
+        assertTrue(GitHubUpdater.isNewerVersion("3.5.0", "3.5.0-beta.1"))
+        assertFalse(GitHubUpdater.isNewerVersion("3.5.0", "3.5.0"))
+        assertFalse(GitHubUpdater.isNewerVersion("3.4.9", "3.5.0"))
+        assertFalse(GitHubUpdater.isNewerVersion("3.5.0-beta.1", "3.5.0"))
     }
 
     @Test
@@ -83,6 +90,7 @@ class NowBriefUnitTest {
             customCards = emptyList(),
             nowMs = nowMs,
             hourOfDay = 9,
+            dayOfWeek = Calendar.WEDNESDAY,
         )
 
         assertTrue(cards.any { it is RelevantBriefCard.Sleep })
@@ -118,6 +126,7 @@ class NowBriefUnitTest {
             customCards = emptyList(),
             nowMs = nowMs,
             hourOfDay = 20,
+            dayOfWeek = Calendar.WEDNESDAY,
         )
 
         assertFalse(cards.any { it is RelevantBriefCard.Sleep })
@@ -128,8 +137,8 @@ class NowBriefUnitTest {
     }
 
     @Test
-    fun `low BES paired device battery triggers DeviceBatteries card`() {
-        val state = BriefState(
+    fun `BES batteries show when critically low and stay hidden when fully charged`() {
+        val lowState = BriefState(
             telemetry = BriefExtendedTelemetry(
                 besSnapshot = BesDevicesSnapshot(
                     status = BesConnectionStatus.CONNECTED,
@@ -139,15 +148,157 @@ class NowBriefUnitTest {
                 )
             )
         )
-        val cards = BriefRelevanceEngine.selectRelevantCards(
-            state = state,
+        val lowCards = BriefRelevanceEngine.selectRelevantCards(
+            state = lowState,
             health = null,
             enabledCategories = BriefCategory.defaultEnabledKeys,
             customCards = emptyList(),
             hourOfDay = 15,
+            dayOfWeek = Calendar.WEDNESDAY,
         )
-        val batCard = cards.filterIsInstance<RelevantBriefCard.DeviceBatteries>().firstOrNull()
+        val batCard = lowCards.filterIsInstance<RelevantBriefCard.DeviceBatteries>().firstOrNull()
         assertNotNull(batCard)
-        assertEquals(18, batCard!!.besDevices.first().percent)
+        assertTrue(batCard!!.relevanceScore >= 90)
+
+        val fullState = BriefState(
+            telemetry = BriefExtendedTelemetry(
+                besSnapshot = BesDevicesSnapshot(
+                    status = BesConnectionStatus.CONNECTED,
+                    devices = listOf(
+                        BesDeviceBattery("p1", "Galaxy Tab", "Galaxy Tab", "tablet", percent = 96, charging = false)
+                    ),
+                )
+            )
+        )
+        val fullCards = BriefRelevanceEngine.selectRelevantCards(
+            state = fullState,
+            health = null,
+            enabledCategories = BriefCategory.defaultEnabledKeys,
+            customCards = emptyList(),
+            hourOfDay = 9,
+            dayOfWeek = Calendar.WEDNESDAY,
+        )
+        assertFalse(fullCards.any { it is RelevantBriefCard.DeviceBatteries })
+    }
+
+    @Test
+    fun `monday morning shows weekly wellbeing report while tuesday morning stays quiet`() {
+        val wb = DigitalWellbeingSnapshot(
+            hasUsagePermission = true,
+            totalMinutesToday = 10L,
+            weeklyDailyAverageMinutes = 330L,
+            weeklyBars = listOf(
+                DailyScreenMinutes("M", 360),
+                DailyScreenMinutes("T", 300),
+                DailyScreenMinutes("W", 240),
+                DailyScreenMinutes("T", 280),
+                DailyScreenMinutes("F", 260),
+                DailyScreenMinutes("S", 120),
+                DailyScreenMinutes("S", 150),
+            ),
+        )
+        val state = BriefState(telemetry = BriefExtendedTelemetry(wellbeing = wb))
+
+        val mondayCards = BriefRelevanceEngine.selectRelevantCards(
+            state = state,
+            health = null,
+            enabledCategories = BriefCategory.defaultEnabledKeys,
+            customCards = emptyList(),
+            hourOfDay = 9,
+            dayOfWeek = Calendar.MONDAY,
+            isTablet = true,
+        )
+        val mondayWb = mondayCards.filterIsInstance<RelevantBriefCard.DigitalWellbeing>().firstOrNull()
+        assertNotNull(mondayWb)
+        assertTrue(mondayWb!!.isWeeklyReport)
+
+        val tuesdayCards = BriefRelevanceEngine.selectRelevantCards(
+            state = state,
+            health = null,
+            enabledCategories = BriefCategory.defaultEnabledKeys,
+            customCards = emptyList(),
+            hourOfDay = 9,
+            dayOfWeek = Calendar.TUESDAY,
+            isTablet = true,
+        )
+        assertFalse(tuesdayCards.any { it is RelevantBriefCard.DigitalWellbeing })
+    }
+
+    @Test
+    fun `custom card schedule and youtube wellbeing guardrail work accurately`() {
+        val morningOnly = CustomBriefCard("c1", "Take vitamins", "Morning habit", "Vitamin D", CustomCardSchedule.MORNING)
+        val eveningOnly = CustomBriefCard("c2", "Lock terrace", "Evening habit", "Check doors", CustomCardSchedule.EVENING)
+        val state = BriefState(
+            telemetry = BriefExtendedTelemetry(
+                wellbeing = DigitalWellbeingSnapshot(hasUsagePermission = true, youtubeMinutesToday = 110L),
+                youtubePicks = listOf(YouTubePick("Calm visuals", "Relax", "relaxing ambience")),
+            )
+        )
+
+        val eveningCards = BriefRelevanceEngine.selectRelevantCards(
+            state = state,
+            health = null,
+            enabledCategories = BriefCategory.defaultEnabledKeys,
+            customCards = listOf(morningOnly, eveningOnly),
+            hourOfDay = 20,
+            dayOfWeek = Calendar.WEDNESDAY,
+        )
+        val customTitles = eveningCards.filterIsInstance<RelevantBriefCard.Custom>().map { it.card.title }
+        assertEquals(listOf("Lock terrace"), customTitles)
+        // YouTube suppressed because user already spent 110m on YouTube today!
+        assertFalse(eveningCards.any { it is RelevantBriefCard.YouTube })
+    }
+
+    @Test
+    fun `otp filter and real destination extractor reject noise`() {
+        val otp = SiContextItem("m1", "NOTIFICATION", "Google", shortDescription = "Your verification code is 482910")
+        val chat = SiContextItem("m2", "NOTIFICATION", "Marco · WhatsApp", shortDescription = "Are we still on for dinner at 8?")
+        assertTrue(BriefTelemetryCollector.isOtpOrSpamMessage(otp))
+        assertFalse(BriefTelemetryCollector.isOtpOrSpamMessage(chat))
+
+        val nowMs = System.currentTimeMillis()
+        val holiday = SiContextItem("c1", "CALENDAR", "Immacolata", subtitle = "Holidays in Italy", timestampMs = nowMs + 3_600_000L)
+        val online = SiContextItem("c2", "CALENDAR", "Standup", subtitle = "https://meet.google.com/abc-defg", timestampMs = nowMs + 3_600_000L)
+        val realVenue = SiContextItem("c3", "CALENDAR", "Dentist", subtitle = "Via Roma 42, Rimini", timestampMs = nowMs + 2 * 3_600_000L)
+
+        assertEquals("" to 0L, BriefTelemetryCollector.extractRealPhysicalDestination(listOf(holiday, online), nowMs))
+        val (dest, ts) = BriefTelemetryCollector.extractRealPhysicalDestination(listOf(holiday, online, realVenue), nowMs)
+        assertEquals("Via Roma 42, Rimini", dest)
+        assertEquals(realVenue.timestampMs, ts)
+    }
+
+    @Test
+    fun `car card stays hidden when merely bonded and shows when actively connected`() {
+        val bondedOnly = BriefState(
+            telemetry = BriefExtendedTelemetry(
+                carDevices = listOf(WearableBatteryItem("My Car", -1, isCar = true, isConnected = false)),
+                isCarActivelyConnected = false,
+            )
+        )
+        val hiddenCards = BriefRelevanceEngine.selectRelevantCards(
+            state = bondedOnly,
+            health = null,
+            enabledCategories = BriefCategory.defaultEnabledKeys,
+            customCards = emptyList(),
+            hourOfDay = 10,
+            dayOfWeek = Calendar.WEDNESDAY,
+        )
+        assertFalse(hiddenCards.any { it is RelevantBriefCard.CarInfo })
+
+        val activeCar = BriefState(
+            telemetry = BriefExtendedTelemetry(
+                carDevices = listOf(WearableBatteryItem("My Car", -1, isCar = true, isConnected = true)),
+                isCarActivelyConnected = true,
+            )
+        )
+        val shownCards = BriefRelevanceEngine.selectRelevantCards(
+            state = activeCar,
+            health = null,
+            enabledCategories = BriefCategory.defaultEnabledKeys,
+            customCards = emptyList(),
+            hourOfDay = 10,
+            dayOfWeek = Calendar.WEDNESDAY,
+        )
+        assertTrue(shownCards.any { it is RelevantBriefCard.CarInfo })
     }
 }

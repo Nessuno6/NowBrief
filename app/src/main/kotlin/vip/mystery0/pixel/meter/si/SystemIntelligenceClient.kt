@@ -91,20 +91,20 @@ class SystemIntelligenceClient(private val context: Context) {
             .distinctBy { "${it.title.lowercase()}|${it.timestampMs / 3_600_000L}" }
             .take(6)
 
-        val notifications = runCatching { queryItemsByType("NOTIFICATION", 25) }
+        val notifications = runCatching { queryItemsByType("NOTIFICATION", 40) }
             .getOrDefault(emptyList())
             .filter { it.timestampMs == 0L || it.timestampMs >= notifCutoffMs }
             .distinctBy { "${it.title}|${it.subtitle}".lowercase() }
+            .take(15)
+
+        val recentFiles = runCatching { queryItemsByType("FILE", 12) }
+            .getOrDefault(emptyList())
             .take(6)
 
-        val recentFiles = runCatching { queryItemsByType("FILE", 8) }
+        val recentPhotos = runCatching { queryItemsByType("PHOTO", 30) }
             .getOrDefault(emptyList())
-            .take(4)
-
-        val recentPhotos = runCatching { queryItemsByType("PHOTO", 8) }
-            .getOrDefault(emptyList())
-            .filter { it.shortDescription.isNotBlank() || it.bodyText.isNotBlank() || it.tags.isNotBlank() }
-            .take(4)
+            .filter { it.uri.isNotBlank() }
+            .take(24)
 
         val (llmReady, llmName) = probeLocalLlmStatus()
 

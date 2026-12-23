@@ -5,11 +5,17 @@ import com.kakao.taxi.data.model.BesDeviceBattery
 import com.kakao.taxi.data.model.BriefCategory
 import com.kakao.taxi.data.model.BriefState
 import com.kakao.taxi.data.model.CustomBriefCard
+import com.kakao.taxi.data.model.CustomCardSchedule
 import com.kakao.taxi.data.model.SiConnectionStatus
 import com.kakao.taxi.data.model.SiContextItem
 import com.kakao.taxi.data.model.WearableBatteryItem
 import com.kakao.taxi.data.repository.HealthConnectRepository
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 enum class BriefMoment {
     MORNING,    // 05:00 – 11:59
@@ -28,57 +34,71 @@ enum class BriefMoment {
     }
 }
 
+/**
+ * Every card carries a dynamic [relevanceScore] (0..100):
+ * - 85..100 Urgent (imminent event, severe weather, critical battery <= 20%, active travel < 24h)
+ * - 60..84  Timely (sleep, remaining/tomorrow events, weather shift, overnight messages, BES charge check)
+ * - 40..59  Routine (energy, wellbeing recap, news, music, today's gallery highlights)
+ * - 10..39  Ambient (YouTube unwind, Nano Banana spark, on-this-day memory)
+ *
+ * Cards marked [dismissibleForToday] can be quietly hidden for the rest of the day.
+ */
 sealed interface RelevantBriefCard {
     val stableKey: String
-    val priority: Int
+    val relevanceScore: Int
     val leadSentence: String
+    val dismissibleForToday: Boolean get() = false
 
-    data class Custom(val card: CustomBriefCard) : RelevantBriefCard {
+    data class Custom(
+        val card: CustomBriefCard,
+        override val relevanceScore: Int = 92,
+    ) : RelevantBriefCard {
         override val stableKey = "custom-${card.id}"
-        override val priority = 5
         override val leadSentence = card.leadText
     }
 
     data class Sleep(
         val breakdown: HealthConnectRepository.SleepStageBreakdown,
-        override val leadSentence: String = "Here's a summary of how you slept.",
+        override val leadSentence: String,
+        override val relevanceScore: Int = 82,
     ) : RelevantBriefCard {
         override val stableKey = "sleep"
-        override val priority = 10
     }
 
     data class Weather(
         val focusTomorrow: Boolean,
+        val isSevereAlert: Boolean = false,
         override val leadSentence: String,
+        override val relevanceScore: Int = 78,
     ) : RelevantBriefCard {
         override val stableKey = "weather"
-        override val priority = 15
     }
 
     data class Events(
         val events: List<SiContextItem>,
         val isTomorrowPreview: Boolean,
+        val imminentMinutes: Int? = null,
         override val leadSentence: String,
+        override val relevanceScore: Int = 80,
     ) : RelevantBriefCard {
         override val stableKey = if (isTomorrowPreview) "events-tomorrow" else "events-today"
-        override val priority = if (isTomorrowPreview) 18 else 12
     }
 
     data class Travel(
         val items: List<SiContextItem>,
         override val leadSentence: String = "Here are your upcoming travel details.",
+        override val relevanceScore: Int = 86,
     ) : RelevantBriefCard {
         override val stableKey = "travel"
-        override val priority = 14
     }
 
     data class Traffic(
         val note: String,
         val destination: String,
-        override val leadSentence: String = "Check road conditions before heading out.",
+        override val leadSentence: String,
+        override val relevanceScore: Int = 74,
     ) : RelevantBriefCard {
         override val stableKey = "traffic"
-        override val priority = 20
     }
 
     data class DeviceBatteries(
@@ -87,118 +107,133 @@ sealed interface RelevantBriefCard {
         val needsBesPermission: Boolean,
         val needsBesSetup: Boolean,
         override val leadSentence: String,
+        override val relevanceScore: Int = 76,
+        override val dismissibleForToday: Boolean = needsBesPermission,
     ) : RelevantBriefCard {
-        override val stableKey = "device-batteries"
-        override val priority = 16
+        override val stableKey = if (needsBesPermission) "bes-permission" else "device-batteries"
     }
 
     data class Energy(
         val health: HealthConnectRepository.HealthSnapshot,
         override val leadSentence: String,
+        override val relevanceScore: Int = 52,
     ) : RelevantBriefCard {
         override val stableKey = "energy"
-        override val priority = 25
     }
 
     data class DigitalWellbeing(
-        override val leadSentence: String = "Check your screen time today.",
+        val isWeeklyReport: Boolean = false,
+        override val leadSentence: String,
+        override val relevanceScore: Int = 54,
+        override val dismissibleForToday: Boolean = true,
     ) : RelevantBriefCard {
-        override val stableKey = "wellbeing"
-        override val priority = 28
+        override val stableKey = if (isWeeklyReport) "wellbeing-weekly" else "wellbeing-daily"
     }
 
     data class Messages(
         val items: List<SiContextItem>,
         override val leadSentence: String = "Recent messages you might want to check.",
+        override val relevanceScore: Int = 70,
     ) : RelevantBriefCard {
         override val stableKey = "messages"
-        override val priority = 22
     }
 
     data class Communication(
         val items: List<SiContextItem>,
         override val leadSentence: String = "Here's what you might have missed.",
+        override val relevanceScore: Int = 66,
     ) : RelevantBriefCard {
         override val stableKey = "communication"
-        override val priority = 30
     }
 
     data class SmartHome(
         val items: List<SiContextItem>,
         override val leadSentence: String = "Updates from your smart home.",
+        override val relevanceScore: Int = 72,
     ) : RelevantBriefCard {
         override val stableKey = "smarthome"
-        override val priority = 32
     }
 
     data class DeviceHealth(
-        override val leadSentence: String = "Here's how your Galaxy is running.",
+        val updateAvailable: Boolean = false,
+        override val leadSentence: String = "Your device could use quick attention.",
+        override val relevanceScore: Int = 68,
     ) : RelevantBriefCard {
         override val stableKey = "device-mgmt"
-        override val priority = 38
     }
 
     data class CarInfo(
-        override val leadSentence: String = "Your paired vehicle is ready.",
+        val activeConnection: Boolean = false,
+        val advisoryNote: String = "",
+        val notifications: List<SiContextItem> = emptyList(),
+        override val leadSentence: String = "Your vehicle is ready.",
+        override val relevanceScore: Int = 70,
     ) : RelevantBriefCard {
         override val stableKey = "car-info"
-        override val priority = 34
     }
 
     data class Gallery(
         val photos: List<SiContextItem>,
-        override val leadSentence: String = "Rediscover recent moments from your gallery.",
+        val isOnThisDay: Boolean = false,
+        override val leadSentence: String,
+        override val relevanceScore: Int = 44,
+        override val dismissibleForToday: Boolean = true,
     ) : RelevantBriefCard {
-        override val stableKey = "gallery"
-        override val priority = 40
+        override val stableKey = if (isOnThisDay) "gallery-memory" else "gallery-today"
     }
 
     data class News(
         override val leadSentence: String,
+        override val relevanceScore: Int = 48,
+        override val dismissibleForToday: Boolean = true,
     ) : RelevantBriefCard {
         override val stableKey = "news"
-        override val priority = 42
     }
 
     data class Music(
         override val leadSentence: String,
+        override val relevanceScore: Int = 40,
+        override val dismissibleForToday: Boolean = true,
     ) : RelevantBriefCard {
         override val stableKey = "music"
-        override val priority = 48
     }
 
     data class YouTube(
-        override val leadSentence: String = "Videos picked for this evening.",
+        override val leadSentence: String = "Videos picked for unwinding.",
+        override val relevanceScore: Int = 34,
+        override val dismissibleForToday: Boolean = true,
     ) : RelevantBriefCard {
         override val stableKey = "youtube"
-        override val priority = 52
     }
 
     data class NanoBanana(
         override val leadSentence: String = "Try creating something new with Nano Banana.",
+        override val relevanceScore: Int = 26,
+        override val dismissibleForToday: Boolean = true,
     ) : RelevantBriefCard {
         override val stableKey = "nanobanana"
-        override val priority = 55
     }
 
     data class SystemIntelligenceConnect(
         val status: SiConnectionStatus,
         override val leadSentence: String = "Connect System Intelligence for personal reminders.",
+        override val relevanceScore: Int = 58,
+        override val dismissibleForToday: Boolean = true,
     ) : RelevantBriefCard {
         override val stableKey = "si-connect"
-        override val priority = 60
     }
 }
 
 /**
- * Context & time-aware relevance engine for Samsung Now Brief.
- * Only surfaces cards that are genuinely relevant to the user right now:
- * - Events that already ended today are dropped automatically.
- * - In Morning/Afternoon: shows remaining events for TODAY ("1 event left for today.").
- * - In Evening/Night: looks ahead and reminds you of TOMORROW's events ("1 event tomorrow.").
- * - Sleep score appears ONLY in the Morning when real sleep data exists.
- * - BES & Bluetooth device batteries appear when another device is low, charging, or during evening charge check.
- * - Empty categories are NEVER shown as blank placeholder cards.
+ * Full scored, context-, time-, and device-aware relevance engine for Samsung Now Brief.
+ *
+ * Evaluates all 18 content categories against:
+ * - Current time-of-day moment (Morning / Afternoon / Evening / Night) & day-of-week
+ * - Live urgency signals (imminent events, severe weather, critical BES/BT batteries, active car/audio)
+ * - Smart horizon windows (expired events dropped; overnight messages/emails surfaced in Morning;
+ *   tomorrow's events & weather previewed in Evening/Night; Weekly Wellbeing report on Monday morning / Sunday evening)
+ * - Device context (Phone on-the-go vs Tablet lean-back density & boosts)
+ * - Calm density budget (all Urgent >= 85 always shown; total capped at 6 on phone / 8 on tablet)
  */
 object BriefRelevanceEngine {
 
@@ -209,48 +244,85 @@ object BriefRelevanceEngine {
         customCards: List<CustomBriefCard>,
         nowMs: Long = System.currentTimeMillis(),
         hourOfDay: Int = Calendar.getInstance().apply { timeInMillis = nowMs }.get(Calendar.HOUR_OF_DAY),
+        dayOfWeek: Int = Calendar.getInstance().apply { timeInMillis = nowMs }.get(Calendar.DAY_OF_WEEK),
+        isTablet: Boolean = false,
+        dismissedKeysToday: Set<String> = emptySet(),
+        hasAppUpdate: Boolean = false,
     ): List<RelevantBriefCard> {
         val moment = BriefMoment.fromHour(hourOfDay)
-        val cards = mutableListOf<RelevantBriefCard>()
-        fun isOn(cat: BriefCategory) = cat.key in enabledCategories
-
+        val isWeekend = dayOfWeek == Calendar.SATURDAY || dayOfWeek == Calendar.SUNDAY
+        val isMonday = dayOfWeek == Calendar.MONDAY
+        val isSunday = dayOfWeek == Calendar.SUNDAY
         val dayBounds = computeDayBounds(nowMs)
 
-        // 0. User-pinned Custom cards (always relevant)
-        customCards.forEach { cards.add(RelevantBriefCard.Custom(it)) }
+        fun isOn(cat: BriefCategory) = cat.key in enabledCategories
+        val candidates = mutableListOf<RelevantBriefCard>()
 
-        // 1. Sleep score — ONLY in Morning AND only when real sleep data exists
+        // ── 1. Custom Cards (scheduled to their active window) ────────────
+        customCards
+            .filter { matchesCustomSchedule(it.schedule, moment, isWeekend) }
+            .forEach { candidates.add(RelevantBriefCard.Custom(it)) }
+
+        // ── 2. Health & Wellness: Sleep Score (Morning ONLY, last night's sleep only) ──
         if (isOn(BriefCategory.HEALTH_WELLNESS) && moment == BriefMoment.MORNING) {
-            health?.sleep?.primary?.takeIf { it.actualMinutes >= 30L }?.let { sleep ->
-                cards.add(RelevantBriefCard.Sleep(sleep))
-            }
+            health?.sleep?.primary
+                ?.takeIf { sleep ->
+                    sleep.actualMinutes >= 30L && isRecentLastNightSleep(sleep, nowMs)
+                }
+                ?.let { sleep ->
+                    val score = estimateSleepScore(sleep)
+                    val lead = when {
+                        score >= 85 -> "You slept great — here's your summary."
+                        score < 60 -> "Light night of sleep — take it easy today."
+                        else -> "Here's a summary of how you slept."
+                    }
+                    candidates.add(RelevantBriefCard.Sleep(sleep, leadSentence = lead, relevanceScore = 82))
+                }
         }
 
-        // 2. Events & tasks — Smart horizon: remaining TODAY in Morning/Afternoon; TOMORROW in Evening/Night!
+        // ── 3. Events & Tasks (imminent boost, all-day awareness, expired drop, tomorrow preview) ──
         if (isOn(BriefCategory.EVENTS_TASKS)) {
             if (state.siSnapshot.status == SiConnectionStatus.CONNECTED) {
                 val allEvents = state.siSnapshot.calendarEvents
                 when (moment) {
                     BriefMoment.MORNING, BriefMoment.AFTERNOON -> {
-                        // Only events that haven't finished yet today (allow 30m grace for ongoing start)
-                        val remainingToday = allEvents.filter {
-                            it.timestampMs in (nowMs - 30L * 60_000L)..dayBounds.endOfTodayMs
+                        val remainingToday = allEvents.filter { ev ->
+                            if (isAllDayEvent(ev, dayBounds)) {
+                                ev.timestampMs in dayBounds.startOfTodayMs..dayBounds.endOfTodayMs
+                            } else {
+                                // Drop events that started > 45 minutes ago
+                                ev.timestampMs in (nowMs - 45L * 60_000L)..dayBounds.endOfTodayMs
+                            }
                         }.sortedBy { it.timestampMs }
 
                         if (remainingToday.isNotEmpty()) {
+                            val nextTimed = remainingToday.firstOrNull { !isAllDayEvent(it, dayBounds) && it.timestampMs >= nowMs }
+                            val minsUntil = nextTimed?.let { ((it.timestampMs - nowMs) / 60_000L).toInt() }
+                            val isImminent = minsUntil != null && minsUntil in 0..120
                             val n = remainingToday.size
                             val lead = when {
+                                isImminent && minsUntil!! <= 5 -> "Starting now: ${nextTimed.title}."
+                                isImminent -> "Coming up in $minsUntil min: ${nextTimed.title}."
                                 moment == BriefMoment.MORNING && n == 1 -> "You have 1 event today."
                                 moment == BriefMoment.MORNING -> "You have $n events on your schedule today."
                                 n == 1 -> "1 event left for today."
                                 else -> "$n events left for today."
                             }
-                            cards.add(RelevantBriefCard.Events(remainingToday, isTomorrowPreview = false, leadSentence = lead))
+                            val score = if (isImminent) 95 else if (moment == BriefMoment.MORNING) 82 else 76
+                            candidates.add(
+                                RelevantBriefCard.Events(
+                                    events = remainingToday,
+                                    isTomorrowPreview = false,
+                                    imminentMinutes = if (isImminent) minsUntil else null,
+                                    leadSentence = lead,
+                                    relevanceScore = score,
+                                )
+                            )
                         }
                     }
                     BriefMoment.EVENING, BriefMoment.NIGHT -> {
-                        val remainingTonight = allEvents.filter {
-                            it.timestampMs in (nowMs - 30L * 60_000L)..dayBounds.endOfTodayMs
+                        val remainingTonight = allEvents.filter { ev ->
+                            !isAllDayEvent(ev, dayBounds) && ev.timestampMs in (nowMs - 30L * 60_000L)..dayBounds.endOfTodayMs
                         }
                         val tomorrowEvents = allEvents.filter {
                             it.timestampMs in dayBounds.startOfTomorrowMs..dayBounds.endOfTomorrowMs
@@ -258,227 +330,587 @@ object BriefRelevanceEngine {
 
                         val combined = (remainingTonight + tomorrowEvents).sortedBy { it.timestampMs }
                         if (combined.isNotEmpty()) {
+                            val firstTomorrowTimed = tomorrowEvents.firstOrNull { !isAllDayEvent(it, dayBounds) }
+                            val earlyMorningStart = firstTomorrowTimed?.let {
+                                val h = Calendar.getInstance().apply { timeInMillis = it.timestampMs }.get(Calendar.HOUR_OF_DAY)
+                                val m = Calendar.getInstance().apply { timeInMillis = it.timestampMs }.get(Calendar.MINUTE)
+                                if (h in 5..8 || (h == 9 && m <= 30)) {
+                                    SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(it.timestampMs))
+                                } else null
+                            }
                             val lead = when {
                                 remainingTonight.isNotEmpty() && tomorrowEvents.isEmpty() ->
                                     if (remainingTonight.size == 1) "1 event left tonight." else "${remainingTonight.size} events left tonight."
+                                earlyMorningStart != null ->
+                                    "Early start tomorrow at $earlyMorningStart — ${firstTomorrowTimed.title}."
                                 tomorrowEvents.size == 1 ->
                                     "Don't forget your event tomorrow."
                                 else ->
                                     "You have ${tomorrowEvents.size} events coming up tomorrow."
                             }
-                            cards.add(RelevantBriefCard.Events(combined, isTomorrowPreview = tomorrowEvents.isNotEmpty(), leadSentence = lead))
+                            val score = if (earlyMorningStart != null) 84 else 76
+                            candidates.add(
+                                RelevantBriefCard.Events(
+                                    events = combined,
+                                    isTomorrowPreview = tomorrowEvents.isNotEmpty(),
+                                    leadSentence = lead,
+                                    relevanceScore = score,
+                                )
+                            )
                         }
                     }
                 }
             } else if (state.siSnapshot.status == SiConnectionStatus.PERMISSION_REQUIRED ||
                 state.siSnapshot.status == SiConnectionStatus.LOCKED_IN_SI
             ) {
-                cards.add(RelevantBriefCard.SystemIntelligenceConnect(state.siSnapshot.status))
+                candidates.add(RelevantBriefCard.SystemIntelligenceConnect(state.siSnapshot.status))
             }
         }
 
-        // 3. Weather — Always relevant in Morning/Afternoon/Evening; focused on Tomorrow in Evening/Night
+        // ── 4. Weather (severe alert boost, afternoon shift check, tomorrow pivot in Evening/Night) ──
         if (isOn(BriefCategory.WEATHER)) {
             val w = state.weather
+            val isSevere = w.condition.contains("Storm", true) ||
+                w.condition.contains("Thunder", true) ||
+                w.condition.contains("Snow", true) ||
+                w.rainChance >= 80 ||
+                w.highTemp >= 35.0 ||
+                w.lowTemp <= 0.0
+            val hourlySwing = if (w.hourlyForecast.size >= 2) {
+                w.hourlyForecast.maxOf { it.tempC } - w.hourlyForecast.minOf { it.tempC }
+            } else 0
+            val afternoonShift = w.rainChance >= 40 ||
+                w.condition.contains("Rain", true) ||
+                w.condition.contains("Fog", true) ||
+                hourlySwing >= 5
+
             val focusTomorrow = moment == BriefMoment.EVENING || moment == BriefMoment.NIGHT
-            val lead = if (focusTomorrow && w.tomorrowCondition.isNotBlank() && w.tomorrowHighTemp != null && w.tomorrowLowTemp != null) {
-                "Tomorrow: ${w.tomorrowCondition.lowercase()}. Highs ${w.tomorrowHighTemp.toInt()}°C and lows ${w.tomorrowLowTemp.toInt()}°C."
-            } else {
-                "${w.condition}. Highs up to ${w.highTemp.toInt()}°C and lows around ${w.lowTemp.toInt()}°C."
+            val lead = when {
+                isSevere -> "Check this important weather update."
+                focusTomorrow && w.tomorrowCondition.isNotBlank() && w.tomorrowHighTemp != null && w.tomorrowLowTemp != null ->
+                    "Tomorrow: ${w.tomorrowCondition.lowercase()}. Highs ${w.tomorrowHighTemp.toInt()}°C and lows ${w.tomorrowLowTemp.toInt()}°C."
+                else ->
+                    "${w.condition}. Highs up to ${w.highTemp.toInt()}°C and lows around ${w.lowTemp.toInt()}°C."
             }
-            cards.add(RelevantBriefCard.Weather(focusTomorrow = focusTomorrow, leadSentence = lead))
+            val score = when {
+                isSevere -> 96
+                moment == BriefMoment.MORNING -> 80
+                focusTomorrow -> 74
+                afternoonShift -> 64
+                else -> 46
+            }
+            candidates.add(
+                RelevantBriefCard.Weather(
+                    focusTomorrow = focusTomorrow,
+                    isSevereAlert = isSevere,
+                    leadSentence = lead,
+                    relevanceScore = score,
+                )
+            )
         }
 
-        // 4. Travel — ONLY if an actual travel item exists within next 48 hours
+        // ── 5. Travel (48h urgent; 2–7d gentle Evening prep reminder only) ──
         if (isOn(BriefCategory.TRAVEL)) {
-            val soonTravel = state.telemetry.travelItems.filter {
-                it.timestampMs == 0L || it.timestampMs in (nowMs - 2L * 3_600_000L)..(nowMs + 48L * 3_600_000L)
+            val h24 = 24L * 3_600_000L
+            val h48 = 48L * 3_600_000L
+            val d7 = 7L * 24L * 3_600_000L
+            val imminentTravel = state.telemetry.travelItems.filter {
+                it.timestampMs == 0L || it.timestampMs in (nowMs - 2L * 3_600_000L)..(nowMs + h48)
             }
-            if (soonTravel.isNotEmpty()) {
-                cards.add(RelevantBriefCard.Travel(soonTravel))
+            val weekPrepTravel = if (imminentTravel.isEmpty() && moment == BriefMoment.EVENING) {
+                state.telemetry.travelItems.filter { it.timestampMs in (nowMs + h48)..(nowMs + d7) }
+            } else emptyList()
+
+            when {
+                imminentTravel.isNotEmpty() -> {
+                    val within24h = imminentTravel.any { it.timestampMs in nowMs..(nowMs + h24) }
+                    val lead = if (within24h) "Your trip is coming up soon — check boarding & check-in."
+                    else "Here are your upcoming travel details."
+                    candidates.add(RelevantBriefCard.Travel(imminentTravel, lead, relevanceScore = if (within24h) 90 else 82))
+                }
+                weekPrepTravel.isNotEmpty() -> {
+                    candidates.add(
+                        RelevantBriefCard.Travel(
+                            items = weekPrepTravel,
+                            leadSentence = "Trip coming up later this week — good time to prepare.",
+                            relevanceScore = 62,
+                        )
+                    )
+                }
             }
         }
 
-        // 5. Traffic — ONLY in Morning/Afternoon when an upcoming event today has a destination OR weather hazard
-        if (isOn(BriefCategory.TRAFFIC_UPDATES) && (moment == BriefMoment.MORNING || moment == BriefMoment.AFTERNOON)) {
+        // ── 6. BES Paired Devices & Bluetooth Wearable Battery Alerts ─────
+        if (isOn(BriefCategory.WEARABLE_BATTERY)) {
+            val bes = state.telemetry.besSnapshot
+            val bt = state.telemetry.wearables
+            val tabletBoost = if (isTablet) 4 else 0
+
+            val criticalBes = bes.devices.filter {
+                (!it.charging && it.percent in 1..20) || (it.casePercent in 1..20)
+            }
+            val criticalBt = bt.filter { it.batteryPercent in 1..20 }
+
+            val morningNeedChargeBes = bes.devices.filter {
+                !it.charging && (it.percent in 1..55 || it.casePercent in 1..40)
+            }
+            val morningNeedChargeBt = bt.filter { it.batteryPercent in 1..55 }
+
+            val eveningNeedChargeBes = bes.devices.filter {
+                !it.charging && (it.percent in 1..40 || it.casePercent in 1..30)
+            }
+            val eveningNeedChargeBt = bt.filter { it.batteryPercent in 1..40 }
+
+            when {
+                bes.status == BesConnectionStatus.PERMISSION_REQUIRED -> {
+                    candidates.add(
+                        RelevantBriefCard.DeviceBatteries(
+                            besDevices = emptyList(),
+                            btWearables = criticalBt,
+                            needsBesPermission = true,
+                            needsBesSetup = false,
+                            leadSentence = "Allow Better Ecosystem Services to monitor your other devices' batteries.",
+                            relevanceScore = 72 + tabletBoost,
+                        )
+                    )
+                }
+                criticalBes.isNotEmpty() || criticalBt.isNotEmpty() -> {
+                    candidates.add(
+                        RelevantBriefCard.DeviceBatteries(
+                            besDevices = bes.devices,
+                            btWearables = bt,
+                            needsBesPermission = false,
+                            needsBesSetup = false,
+                            leadSentence = "One of your connected devices is critically low.",
+                            relevanceScore = 93 + tabletBoost,
+                        )
+                    )
+                }
+                moment == BriefMoment.MORNING && (morningNeedChargeBes.isNotEmpty() || morningNeedChargeBt.isNotEmpty()) -> {
+                    candidates.add(
+                        RelevantBriefCard.DeviceBatteries(
+                            besDevices = bes.devices,
+                            btWearables = bt,
+                            needsBesPermission = false,
+                            needsBesSetup = false,
+                            leadSentence = "Top up before heading out — a device may not last the day.",
+                            relevanceScore = 74 + tabletBoost,
+                        )
+                    )
+                }
+                (moment == BriefMoment.EVENING || moment == BriefMoment.NIGHT) &&
+                    (eveningNeedChargeBes.isNotEmpty() || eveningNeedChargeBt.isNotEmpty()) -> {
+                    candidates.add(
+                        RelevantBriefCard.DeviceBatteries(
+                            besDevices = bes.devices,
+                            btWearables = bt,
+                            needsBesPermission = false,
+                            needsBesSetup = false,
+                            leadSentence = "Charge your devices before turning in.",
+                            relevanceScore = 76 + tabletBoost,
+                        )
+                    )
+                }
+            }
+        }
+
+        // ── 7. Traffic Updates (real physical destination within 3h OR weekday commute + hazard) ──
+        if (isOn(BriefCategory.TRAFFIC_UPDATES) && moment != BriefMoment.NIGHT) {
             val w = state.weather
             val hasRoadHazard = w.rainChance >= 55 || w.condition.contains("Storm", true) ||
                 w.condition.contains("Fog", true) || w.condition.contains("Snow", true)
             val dest = state.telemetry.trafficDestination
-            if (dest.isNotBlank() || hasRoadHazard) {
-                val lead = if (dest.isNotBlank()) "Check traffic on your way to $dest." else "Wet or low-visibility roads ahead."
-                cards.add(RelevantBriefCard.Traffic(state.telemetry.trafficNote, dest, lead))
+            val destTs = state.telemetry.trafficEventTimestampMs
+            val hasSoonDestination = dest.isNotBlank() &&
+                (destTs == 0L || destTs in (nowMs - 30L * 60_000L)..(nowMs + 3L * 3_600_000L))
+            val isCommuteWindow = !isWeekend && (hourOfDay in 7..9 || hourOfDay in 17..19)
+
+            if (hasSoonDestination || (isCommuteWindow && hasRoadHazard)) {
+                val lead = if (hasSoonDestination) "Check traffic on your way to $dest."
+                else "Wet or low-visibility roads on your commute."
+                val deviceDelta = if (isTablet) -10 else 6
+                candidates.add(
+                    RelevantBriefCard.Traffic(
+                        note = state.telemetry.trafficNote,
+                        destination = dest,
+                        leadSentence = lead,
+                        relevanceScore = (if (hasSoonDestination) 78 else 68) + deviceDelta,
+                    )
+                )
             }
         }
 
-        // 6. BES Paired Devices & Bluetooth Wearable Battery Alerts
-        if (isOn(BriefCategory.WEARABLE_BATTERY)) {
-            val bes = state.telemetry.besSnapshot
-            val bt = state.telemetry.wearables
-            val lowThreshold = if (moment == BriefMoment.EVENING || moment == BriefMoment.NIGHT) 35 else 25
+        // ── 8. Car Information (active connection, companion alert, or pre-drive frost/rain) ──
+        if (isOn(BriefCategory.CAR_INFORMATION) && moment != BriefMoment.NIGHT) {
+            val fourHoursAgo = nowMs - 4L * 3_600_000L
+            val freshCarNotifs = state.telemetry.carNotifications.filter { it.timestampMs == 0L || it.timestampMs >= fourHoursAgo }
+            val destTs = state.telemetry.trafficEventTimestampMs
+            val drivingSoon = state.telemetry.trafficDestination.isNotBlank() &&
+                destTs in (nowMs + 15L * 60_000L)..(nowMs + 90L * 60_000L)
+            val isFrost = state.weather.temperature <= 3.0
 
-            val lowBes = bes.devices.filter { it.percent <= lowThreshold || it.charging }
-            val lowBt = bt.filter { it.batteryPercent <= lowThreshold }
-
-            when {
-                bes.status == BesConnectionStatus.PERMISSION_REQUIRED -> {
-                    cards.add(
-                        RelevantBriefCard.DeviceBatteries(
-                            besDevices = emptyList(),
-                            btWearables = lowBt,
-                            needsBesPermission = true,
-                            needsBesSetup = false,
-                            leadSentence = "Allow Better Ecosystem Services to monitor your other devices' batteries.",
-                        )
-                    )
+            val activeCar = state.telemetry.isCarActivelyConnected
+            if (activeCar || freshCarNotifs.isNotEmpty() || (drivingSoon && state.telemetry.carDevices.isNotEmpty())) {
+                val advisory = when {
+                    isFrost && drivingSoon -> "Cold outside (${state.weather.temperature.toInt()}°C) — allow a few minutes to defrost."
+                    activeCar -> "Connected to your vehicle's Bluetooth."
+                    freshCarNotifs.isNotEmpty() -> freshCarNotifs.first().shortDescription.ifBlank { freshCarNotifs.first().title }
+                    else -> "Heading out soon — vehicle paired and ready."
                 }
-                lowBes.isNotEmpty() || lowBt.isNotEmpty() -> {
-                    val anyLow = bes.devices.any { it.percent <= lowThreshold && !it.charging } || lowBt.isNotEmpty()
-                    val lead = when {
-                        anyLow && (moment == BriefMoment.EVENING || moment == BriefMoment.NIGHT) ->
-                            "Charge your devices before turning in."
-                        anyLow ->
-                            "Some of your connected devices are running low."
-                        else ->
-                            "Here's the charging status of your paired devices."
-                    }
-                    cards.add(
-                        RelevantBriefCard.DeviceBatteries(
-                            besDevices = bes.devices,
-                            btWearables = bt,
-                            needsBesPermission = false,
-                            needsBesSetup = false,
-                            leadSentence = lead,
-                        )
-                    )
+                val lead = when {
+                    activeCar -> "You're connected to your car."
+                    isFrost && drivingSoon -> "Frosty start before your drive."
+                    else -> "Vehicle update before you head out."
                 }
-                bes.status == BesConnectionStatus.CONNECTED && bes.devices.isNotEmpty() && moment == BriefMoment.MORNING -> {
-                    // Calm morning glance at your paired ecosystem devices (tablet/phone/buds)
-                    cards.add(
-                        RelevantBriefCard.DeviceBatteries(
-                            besDevices = bes.devices,
-                            btWearables = bt,
-                            needsBesPermission = false,
-                            needsBesSetup = false,
-                            leadSentence = "Battery levels across your paired devices.",
-                        )
+                val deviceDelta = if (isTablet) -12 else 4
+                candidates.add(
+                    RelevantBriefCard.CarInfo(
+                        activeConnection = activeCar,
+                        advisoryNote = advisory,
+                        notifications = freshCarNotifs,
+                        leadSentence = lead,
+                        relevanceScore = (if (activeCar) 80 else 68) + deviceDelta,
                     )
-                }
+                )
             }
         }
 
-        // 7. Energy Score — Morning/Afternoon/Evening ONLY when real Health Connect data exists
+        // ── 9. Health & Wellness: Energy Score / Activity (Morning readiness, Afternoon check, Evening wrap-up) ──
         if (isOn(BriefCategory.HEALTH_WELLNESS) && moment != BriefMoment.NIGHT) {
-            val hasHealth = health != null && (health.sleep?.primary != null || health.steps > 0L)
-            if (hasHealth) {
-                val lead = if (moment == BriefMoment.EVENING) "Here's your activity wrap-up for today."
-                else "Have you checked your energy score yet?"
-                cards.add(RelevantBriefCard.Energy(health!!, lead))
+            val hasSleep = health?.sleep?.primary != null
+            val steps = health?.steps?.takeIf { it > 0L }
+            val hasHr = health?.heartRate?.latestBpm != null
+
+            val shouldShowEnergy = when (moment) {
+                BriefMoment.MORNING -> hasSleep || hasHr
+                BriefMoment.AFTERNOON -> steps != null && (steps < 3000L || steps >= 7000L)
+                BriefMoment.EVENING -> steps != null || hasSleep
+                BriefMoment.NIGHT -> false
+            }
+            if (shouldShowEnergy && health != null) {
+                val lead = when (moment) {
+                    BriefMoment.MORNING -> "Have you checked your energy score yet?"
+                    BriefMoment.AFTERNOON -> if ((steps ?: 0L) >= 7000L) "Strong pace today — you're close to your goal."
+                    else "A short walk could boost your afternoon energy."
+                    else -> "Here's your activity wrap-up for today."
+                }
+                candidates.add(RelevantBriefCard.Energy(health, leadSentence = lead, relevanceScore = 54))
             }
         }
 
-        // 8. Digital Wellbeing — Afternoon (if >= 60m), Evening, or Night (when usage access granted & > 15m)
+        // ── 10. Digital Wellbeing (Monday Morning / Sunday Evening Weekly Report; Afternoon spike; Evening/Night daily recap) ──
         if (isOn(BriefCategory.DIGITAL_WELLBEING)) {
             val wb = state.telemetry.wellbeing
-            val minThreshold = if (moment == BriefMoment.AFTERNOON) 60L else 15L
-            if (wb.hasUsagePermission && moment != BriefMoment.MORNING && wb.totalMinutesToday >= minThreshold) {
-                cards.add(RelevantBriefCard.DigitalWellbeing("Check your daily screen time report."))
+            val showWeekly = wb.hasUsagePermission &&
+                wb.weeklyDailyAverageMinutes >= 30L &&
+                wb.weeklyBars.any { it.minutes > 0L } &&
+                ((isMonday && moment == BriefMoment.MORNING) || (isSunday && moment == BriefMoment.EVENING))
+
+            val afternoonSpike = moment == BriefMoment.AFTERNOON &&
+                (wb.totalMinutesToday >= 180L ||
+                    (wb.weeklyDailyAverageMinutes >= 60L && wb.totalMinutesToday > wb.weeklyDailyAverageMinutes))
+
+            val eveningRecap = (moment == BriefMoment.EVENING || moment == BriefMoment.NIGHT) &&
+                wb.totalMinutesToday >= 20L
+
+            when {
+                showWeekly -> {
+                    candidates.add(
+                        RelevantBriefCard.DigitalWellbeing(
+                            isWeeklyReport = true,
+                            leadSentence = "Check your weekly screen time report.",
+                            relevanceScore = if (isTablet) 74 else 68,
+                        )
+                    )
+                }
+                wb.hasUsagePermission && (afternoonSpike || eveningRecap) -> {
+                    val lead = if (afternoonSpike) "Your screen time is running high today."
+                    else "Here's your screen time wrap-up for today."
+                    candidates.add(
+                        RelevantBriefCard.DigitalWellbeing(
+                            isWeeklyReport = false,
+                            leadSentence = lead,
+                            relevanceScore = if (afternoonSpike) 60 else 52,
+                        )
+                    )
+                }
             }
         }
 
-        // 9. Text messages — ONLY recent ones from the last 4 hours
-        val fourHoursAgo = nowMs - 4L * 3_600_000L
+        // ── 11. Text Messages (overnight window in Morning; 3h daytime; 1h night; OTP already stripped) ──
         if (isOn(BriefCategory.TEXT_MESSAGES)) {
-            val freshMsgs = state.telemetry.textMessageItems.filter { it.timestampMs == 0L || it.timestampMs >= fourHoursAgo }
+            val windowMs = when (moment) {
+                BriefMoment.MORNING -> 10L * 3_600_000L
+                BriefMoment.AFTERNOON, BriefMoment.EVENING -> 3L * 3_600_000L
+                BriefMoment.NIGHT -> 1L * 3_600_000L
+            }
+            val freshMsgs = state.telemetry.textMessageItems.filter { it.timestampMs == 0L || it.timestampMs >= nowMs - windowMs }
             if (freshMsgs.isNotEmpty()) {
-                cards.add(RelevantBriefCard.Messages(freshMsgs))
+                val hasQuestion = freshMsgs.any { "${it.title} ${it.shortDescription} ${it.bodyText}".contains("?") }
+                val lead = when {
+                    moment == BriefMoment.MORNING -> "Messages that came in while you were away."
+                    hasQuestion -> "Someone asked you something — quick reply?"
+                    else -> "Recent messages you might want to check."
+                }
+                candidates.add(
+                    RelevantBriefCard.Messages(
+                        items = freshMsgs,
+                        leadSentence = lead,
+                        relevanceScore = if (hasQuestion) 76 else 68,
+                    )
+                )
             }
         }
 
-        // 10. Communication — ONLY recent ones from the last 4 hours (not at night)
-        if (isOn(BriefCategory.COMMUNICATION) && moment != BriefMoment.NIGHT) {
-            val freshComm = state.telemetry.communicationItems.filter { it.timestampMs == 0L || it.timestampMs >= fourHoursAgo }
+        // ── 12. Communication (overnight emails in Morning; calls 6h / emails 4h daytime; missed calls only at Night) ──
+        if (isOn(BriefCategory.COMMUNICATION)) {
+            val freshComm = state.telemetry.communicationItems.filter { item ->
+                val isCall = "${item.title} ${item.subtitle} ${item.shortDescription}".lowercase()
+                    .let { it.contains("missed call") || it.contains("voicemail") || it.contains("phone") }
+                when (moment) {
+                    BriefMoment.MORNING -> item.timestampMs == 0L || item.timestampMs >= nowMs - 12L * 3_600_000L
+                    BriefMoment.AFTERNOON, BriefMoment.EVENING -> {
+                        val cutoff = if (isCall) 6L * 3_600_000L else 4L * 3_600_000L
+                        item.timestampMs == 0L || item.timestampMs >= nowMs - cutoff
+                    }
+                    BriefMoment.NIGHT -> isCall && (item.timestampMs == 0L || item.timestampMs >= nowMs - 3L * 3_600_000L)
+                }
+            }
             if (freshComm.isNotEmpty()) {
-                cards.add(RelevantBriefCard.Communication(freshComm))
+                val lead = if (moment == BriefMoment.MORNING) "Overnight calls and emails to catch up on."
+                else "Here's what you might have missed."
+                candidates.add(RelevantBriefCard.Communication(freshComm, leadSentence = lead, relevanceScore = 66))
             }
         }
 
-        // 11. Smart home — ONLY if recent alerts in the last 6 hours
+        // ── 13. Smart Home (tight 3h daytime window; 6h security check at Night) ──
         if (isOn(BriefCategory.SMART_HOME)) {
-            val sixHoursAgo = nowMs - 6L * 3_600_000L
-            val freshHome = state.telemetry.smartHomeItems.filter { it.timestampMs == 0L || it.timestampMs >= sixHoursAgo }
+            val windowMs = if (moment == BriefMoment.NIGHT) 6L * 3_600_000L else 3L * 3_600_000L
+            val freshHome = state.telemetry.smartHomeItems.filter { it.timestampMs == 0L || it.timestampMs >= nowMs - windowMs }
             if (freshHome.isNotEmpty()) {
-                cards.add(RelevantBriefCard.SmartHome(freshHome))
+                val lead = if (moment == BriefMoment.NIGHT) "Smart home check before bed."
+                else "Updates from your smart home."
+                candidates.add(RelevantBriefCard.SmartHome(freshHome, leadSentence = lead, relevanceScore = 72))
             }
         }
 
-        // 12. Car information — ONLY Morning/Afternoon if a car Bluetooth device is paired
-        if (isOn(BriefCategory.CAR_INFORMATION) && (moment == BriefMoment.MORNING || moment == BriefMoment.AFTERNOON)) {
-            if (state.telemetry.carDevices.isNotEmpty()) {
-                cards.add(RelevantBriefCard.CarInfo())
-            }
-        }
-
-        // 13. Device management — ONLY when device needs attention (battery <= 25% or free storage < 15GB)
+        // ── 14. Device Management (purely exception-driven: low battery, tight storage, low RAM, or app update) ──
         if (isOn(BriefCategory.DEVICE_MANAGEMENT)) {
             val dm = state.telemetry.deviceManagement
-            val needsAttention = (dm.batteryPercent in 1..25 && !dm.isCharging) ||
-                (dm.totalStorageGb > 0.0 && dm.freeStorageGb < 15.0)
-            if (needsAttention) {
-                cards.add(RelevantBriefCard.DeviceHealth())
+            val batThreshold = if (moment == BriefMoment.EVENING || moment == BriefMoment.NIGHT) 30 else 20
+            val lowBat = dm.batteryPercent in 1..batThreshold && !dm.isCharging
+            val lowStorage = dm.totalStorageGb > 0.0 && (dm.freeStorageGb < 15.0 || (dm.freeStorageGb / dm.totalStorageGb) < 0.10)
+            val lowRam = dm.totalRamGb > 0.0 && (dm.availableRamGb / dm.totalRamGb) < 0.15
+            if (lowBat || lowStorage || lowRam || hasAppUpdate) {
+                val lead = when {
+                    lowBat -> "This device is down to ${dm.batteryPercent}% — plug in soon."
+                    hasAppUpdate -> "A new NowBrief update is ready to install."
+                    lowStorage -> "Storage is getting tight (${"%.0f".format(dm.freeStorageGb)} GB free)."
+                    else -> "Your device could use a quick memory check."
+                }
+                candidates.add(
+                    RelevantBriefCard.DeviceHealth(
+                        updateAvailable = hasAppUpdate,
+                        leadSentence = lead,
+                        relevanceScore = if (lowBat) 86 else 66,
+                    )
+                )
             }
         }
 
-        // 14. Gallery stories — ONLY in Evening when real System Intelligence photos exist
-        if (isOn(BriefCategory.GALLERY_STORIES) && moment == BriefMoment.EVENING && state.telemetry.galleryStories.isNotEmpty()) {
-            cards.add(RelevantBriefCard.Gallery(state.telemetry.galleryStories))
+        // ── 15. Gallery Stories (Evening: >= 2 real photos taken TODAY; Weekend/Calm Morning: On This Day memory) ──
+        if (isOn(BriefCategory.GALLERY_STORIES) && state.telemetry.galleryStories.isNotEmpty()) {
+            val todayPhotos = state.telemetry.galleryStories.filter {
+                it.timestampMs in dayBounds.startOfTodayMs..dayBounds.endOfTodayMs
+            }
+            val onThisDayPhotos = state.telemetry.galleryStories.filter { isOnThisDayMemory(it.timestampMs, nowMs) }
+
+            when {
+                moment == BriefMoment.EVENING && todayPhotos.size >= 2 -> {
+                    candidates.add(
+                        RelevantBriefCard.Gallery(
+                            photos = todayPhotos,
+                            isOnThisDay = false,
+                            leadSentence = "Highlights from the photos you took today.",
+                            relevanceScore = if (isTablet) 52 else 46,
+                        )
+                    )
+                }
+                (isWeekend || moment == BriefMoment.MORNING) && onThisDayPhotos.isNotEmpty() -> {
+                    candidates.add(
+                        RelevantBriefCard.Gallery(
+                            photos = onThisDayPhotos,
+                            isOnThisDay = true,
+                            leadSentence = "On this day in your gallery.",
+                            relevanceScore = if (isTablet) 44 else 38,
+                        )
+                    )
+                }
+            }
         }
 
-        // 15. News — Morning, Afternoon, Evening (not Night) when real articles exist
+        // ── 16. News (Morning headlines & Evening wrap-up; hidden Afternoon unless quiet tablet; never Night) ──
         if (isOn(BriefCategory.NEWS) && moment != BriefMoment.NIGHT && state.news.any { it.category != "System" }) {
-            val lead = when (moment) {
-                BriefMoment.MORNING -> "Catch up on this morning's headlines."
-                BriefMoment.AFTERNOON -> "Here's what's making news right now."
-                else -> "Top stories from today."
+            val showNews = when (moment) {
+                BriefMoment.MORNING, BriefMoment.EVENING -> true
+                BriefMoment.AFTERNOON -> isTablet && candidates.size <= 2
+                BriefMoment.NIGHT -> false
             }
-            cards.add(RelevantBriefCard.News(lead))
-        }
-
-        // 16. Music & podcasts — Morning & Evening
-        if (isOn(BriefCategory.MUSIC_PODCASTS) && (moment == BriefMoment.MORNING || moment == BriefMoment.EVENING)) {
-            if (state.summary.music != null) {
-                val lead = if (moment == BriefMoment.MORNING) "Start your day with this track." else "Unwind with this evening pick."
-                cards.add(RelevantBriefCard.Music(lead))
+            if (showNews) {
+                val lead = when (moment) {
+                    BriefMoment.MORNING -> "Catch up on this morning's headlines."
+                    BriefMoment.AFTERNOON -> "Midday headlines while things are quiet."
+                    else -> "Top stories from today."
+                }
+                candidates.add(RelevantBriefCard.News(leadSentence = lead, relevanceScore = if (isTablet) 52 else 48))
             }
         }
 
-        // 17. YouTube — ONLY Evening unwind
-        if (isOn(BriefCategory.YOUTUBE) && moment == BriefMoment.EVENING && state.telemetry.youtubePicks.isNotEmpty()) {
-            cards.add(RelevantBriefCard.YouTube())
+        // ── 17. Music & Podcasts (Monday week-start, Morning, Evening, or Afternoon/Night when audio connected) ──
+        if (isOn(BriefCategory.MUSIC_PODCASTS) && state.summary.music != null) {
+            val audioConnected = state.telemetry.hasActiveAudioAccessory
+            val showMusic = when (moment) {
+                BriefMoment.MORNING, BriefMoment.EVENING -> true
+                BriefMoment.AFTERNOON, BriefMoment.NIGHT -> audioConnected
+            }
+            if (showMusic) {
+                val lead = when {
+                    isMonday && moment == BriefMoment.MORNING -> "Start your week with this playlist."
+                    moment == BriefMoment.MORNING -> "Start your day with this track."
+                    moment == BriefMoment.AFTERNOON -> "Focus audio while your headphones are connected."
+                    moment == BriefMoment.NIGHT -> "Soft audio to wind down tonight."
+                    else -> "Unwind with this evening pick."
+                }
+                val score = when {
+                    isMonday && moment == BriefMoment.MORNING -> 46
+                    audioConnected -> 44
+                    moment == BriefMoment.NIGHT -> 30
+                    else -> 38
+                }
+                candidates.add(RelevantBriefCard.Music(leadSentence = lead, relevanceScore = score))
+            }
         }
 
-        // 18. Nano Banana — ONLY Afternoon creative break
-        if (isOn(BriefCategory.NANO_BANANA) && moment == BriefMoment.AFTERNOON && state.telemetry.nanoBananaPrompt.isNotBlank()) {
-            cards.add(RelevantBriefCard.NanoBanana())
+        // ── 18. YouTube (Evening unwind OR Weekend daytime; suppressed if YouTube screen time >= 90m) ──
+        if (isOn(BriefCategory.YOUTUBE) && state.telemetry.youtubePicks.isNotEmpty()) {
+            val overYouTubeLimit = state.telemetry.wellbeing.youtubeMinutesToday >= 90L
+            val rightMoment = moment == BriefMoment.EVENING ||
+                (isWeekend && (moment == BriefMoment.MORNING || moment == BriefMoment.AFTERNOON))
+            if (rightMoment && !overYouTubeLimit) {
+                val lead = if (isWeekend && moment != BriefMoment.EVENING) "Relaxed weekend picks from YouTube."
+                else "Videos picked for this evening."
+                candidates.add(
+                    RelevantBriefCard.YouTube(
+                        leadSentence = lead,
+                        relevanceScore = if (isTablet) 40 else 32,
+                    )
+                )
+            }
         }
 
-        return cards.sortedBy { it.priority }
+        // ── 19. Nano Banana Image Creation (calm Afternoon/Evening spark OR visual hook; yields when busy) ──
+        if (isOn(BriefCategory.NANO_BANANA) && state.telemetry.nanoBananaPrompt.isNotBlank()) {
+            val urgentCount = candidates.count { it.relevanceScore >= 85 }
+            val hasTodayPhoto = state.telemetry.galleryStories.any { it.timestampMs in dayBounds.startOfTodayMs..dayBounds.endOfTodayMs }
+            val notableWeather = state.weather.condition.contains("Snow", true) ||
+                state.weather.condition.contains("Storm", true) ||
+                state.weather.condition.contains("Clear", true)
+            val calmBreak = (moment == BriefMoment.AFTERNOON || moment == BriefMoment.EVENING) && urgentCount < 2
+            val visualHook = hasTodayPhoto || isWeekend || notableWeather
+
+            if (calmBreak && visualHook) {
+                val lead = if (hasTodayPhoto) "Turn today's photo into something new with Nano Banana."
+                else "Try creating something new with Nano Banana."
+                candidates.add(RelevantBriefCard.NanoBanana(leadSentence = lead, relevanceScore = 26))
+            }
+        }
+
+        // ── Final Filtering (dismissals) + Scoring + Calm Density Budget ──
+        val sorted = candidates
+            .filterNot { it.stableKey in dismissedKeysToday }
+            .sortedByDescending { it.relevanceScore }
+
+        val maxCards = if (isTablet) 8 else 6
+        val urgent = sorted.filter { it.relevanceScore >= 85 }
+        val nonUrgent = sorted.filter { it.relevanceScore < 85 }
+        val remainingSlots = (maxCards - urgent.size).coerceAtLeast(0)
+        return urgent + nonUrgent.take(remainingSlots)
     }
 
-    private data class DayBounds(val endOfTodayMs: Long, val startOfTomorrowMs: Long, val endOfTomorrowMs: Long)
+    private fun matchesCustomSchedule(
+        schedule: CustomCardSchedule,
+        moment: BriefMoment,
+        isWeekend: Boolean,
+    ): Boolean = when (schedule) {
+        CustomCardSchedule.ALWAYS -> true
+        CustomCardSchedule.MORNING -> moment == BriefMoment.MORNING
+        CustomCardSchedule.AFTERNOON -> moment == BriefMoment.AFTERNOON
+        CustomCardSchedule.EVENING -> moment == BriefMoment.EVENING
+        CustomCardSchedule.NIGHT -> moment == BriefMoment.NIGHT
+        CustomCardSchedule.WEEKDAYS -> !isWeekend
+        CustomCardSchedule.WEEKENDS -> isWeekend
+    }
+
+    private fun isRecentLastNightSleep(sleep: HealthConnectRepository.SleepStageBreakdown, nowMs: Long): Boolean {
+        val endInstant = sleep.sessionEnd ?: return true // fallback if no timestamp provided
+        val ageMs = abs(nowMs - endInstant.toEpochMilli())
+        return ageMs <= 18L * 3_600_000L
+    }
+
+    private fun estimateSleepScore(sleep: HealthConnectRepository.SleepStageBreakdown): Int {
+        val durationScore = ((sleep.actualMinutes.toFloat() / 460f).coerceIn(0f, 1f) * 55f)
+        val effScore = ((sleep.efficiency / 100f).coerceIn(0f, 1f) * 25f)
+        val stageScore = if (sleep.hasStageData && sleep.actualMinutes > 0) {
+            (((sleep.deepMinutes + sleep.remMinutes).toFloat() / sleep.actualMinutes.toFloat()) / 0.42f).coerceIn(0f, 1f) * 20f
+        } else 14f
+        return (durationScore + effScore + stageScore).roundToInt().coerceIn(35, 99)
+    }
+
+    private fun isAllDayEvent(ev: SiContextItem, bounds: DayBounds): Boolean {
+        val sub = "${ev.subtitle} ${ev.shortDescription}".lowercase()
+        if (sub.contains("all day") || sub.contains("all-day") || sub.contains("tutto il giorno")) return true
+        if (ev.timestampMs <= 0L) return false
+        val cal = Calendar.getInstance().apply { timeInMillis = ev.timestampMs }
+        return cal.get(Calendar.HOUR_OF_DAY) == 0 && cal.get(Calendar.MINUTE) == 0 &&
+            ev.timestampMs in bounds.startOfTodayMs..bounds.endOfTomorrowMs
+    }
+
+    private fun isOnThisDayMemory(photoTsMs: Long, nowMs: Long): Boolean {
+        if (photoTsMs <= 0L) return false
+        val pCal = Calendar.getInstance().apply { timeInMillis = photoTsMs }
+        val nCal = Calendar.getInstance().apply { timeInMillis = nowMs }
+        return pCal.get(Calendar.YEAR) < nCal.get(Calendar.YEAR) &&
+            pCal.get(Calendar.MONTH) == nCal.get(Calendar.MONTH) &&
+            pCal.get(Calendar.DAY_OF_MONTH) == nCal.get(Calendar.DAY_OF_MONTH)
+    }
+
+    private data class DayBounds(
+        val startOfTodayMs: Long,
+        val endOfTodayMs: Long,
+        val startOfTomorrowMs: Long,
+        val endOfTomorrowMs: Long,
+    )
 
     private fun computeDayBounds(nowMs: Long): DayBounds {
-        val cal = Calendar.getInstance().apply {
+        val startCal = Calendar.getInstance().apply {
+            timeInMillis = nowMs
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val startToday = startCal.timeInMillis
+        val endCal = Calendar.getInstance().apply {
             timeInMillis = nowMs
             set(Calendar.HOUR_OF_DAY, 23)
             set(Calendar.MINUTE, 59)
             set(Calendar.SECOND, 59)
             set(Calendar.MILLISECOND, 999)
         }
-        val endToday = cal.timeInMillis
+        val endToday = endCal.timeInMillis
         val startTomorrow = endToday + 1L
-        cal.add(Calendar.DAY_OF_YEAR, 1)
-        val endTomorrow = cal.timeInMillis
-        return DayBounds(endToday, startTomorrow, endTomorrow)
+        endCal.add(Calendar.DAY_OF_YEAR, 1)
+        val endTomorrow = endCal.timeInMillis
+        return DayBounds(startToday, endToday, startTomorrow, endTomorrow)
     }
 }

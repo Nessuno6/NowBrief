@@ -98,6 +98,7 @@ data class BriefCardActions(
     val onOpenMaps: (String) -> Unit,
     val onOpenYouTubeSearch: (String) -> Unit,
     val onCopyNanoBananaPrompt: (String) -> Unit,
+    val onDismissForToday: (String) -> Unit,
 )
 
 fun briefHeadlineForHour(hour: Int): String = when (BriefMoment.fromHour(hour)) {
@@ -121,7 +122,11 @@ fun RelevantBriefBlock(
     modifier: Modifier = Modifier,
 ) {
     Column(modifier.fillMaxWidth()) {
-        BriefEditorialLead(card.leadSentence)
+        BriefEditorialLead(
+            text = card.leadSentence,
+            showDismiss = card.dismissibleForToday,
+            onDismiss = { actions.onDismissForToday(card.stableKey) },
+        )
         when (card) {
             is RelevantBriefCard.Custom -> {
                 FrostedBriefCard(onClick = actions.onOpenContentToInclude) {
@@ -149,6 +154,7 @@ fun RelevantBriefBlock(
                 EventsSmartBriefCard(
                     events = card.events,
                     isTomorrowPreview = card.isTomorrowPreview,
+                    imminentMinutes = card.imminentMinutes,
                 )
             }
             is RelevantBriefCard.Travel -> {
@@ -175,7 +181,10 @@ fun RelevantBriefBlock(
                 EnergyScoreBriefCard(health = card.health, waterCups = waterCups, onOpenDetail = actions.onOpenVitalsDetail)
             }
             is RelevantBriefCard.DigitalWellbeing -> {
-                DigitalWellbeingBarCard(snapshot = state.telemetry.wellbeing)
+                DigitalWellbeingBarCard(
+                    snapshot = state.telemetry.wellbeing,
+                    isWeeklyReport = card.isWeeklyReport,
+                )
             }
             is RelevantBriefCard.Messages -> {
                 SiCategoryBriefCard("Text messages", Color(0xFF3D7CFF), card.items)
@@ -187,14 +196,26 @@ fun RelevantBriefBlock(
                 SiCategoryBriefCard("Smart home", Color(0xFFF7BC3D), card.items)
             }
             is RelevantBriefCard.DeviceHealth -> {
-                DeviceManagementBriefCard(mgmt = state.telemetry.deviceManagement, siIndexedCount = state.siSnapshot.stats?.totalItems ?: 0)
+                DeviceManagementBriefCard(
+                    mgmt = state.telemetry.deviceManagement,
+                    siIndexedCount = state.siSnapshot.stats?.totalItems ?: 0,
+                    updateAvailable = card.updateAvailable,
+                )
             }
             is RelevantBriefCard.CarInfo -> {
                 FrostedBriefCard {
                     Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Car information", style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = OneUi.colors.onSurface)
+                        if (card.advisoryNote.isNotBlank()) {
+                            Text(card.advisoryNote, style = OneUi.type.body, color = OneUi.colors.onSurfaceVariant)
+                        }
                         state.telemetry.carDevices.forEach { car ->
-                            Text("${car.deviceName} · Connected via Bluetooth", style = OneUi.type.body, color = OneUi.colors.onSurfaceVariant)
+                            val status = if (car.isConnected) "Connected" else "Paired"
+                            Text("${car.deviceName} · $status", style = OneUi.type.caption, color = if (car.isConnected) OneUi.colors.positive else OneUi.colors.onSurfaceVariant)
+                        }
+                        card.notifications.take(2).forEach { notif ->
+                            HorizontalDivider(thickness = 0.5.dp, color = OneUi.colors.divider)
+                            Text(notif.title, style = OneUi.type.body.copy(fontWeight = FontWeight.Medium), color = OneUi.colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -286,13 +307,37 @@ fun BriefQuietFooterCard(
 }
 
 @Composable
-private fun BriefEditorialLead(text: String) {
-    Text(
-        text = text,
-        style = OneUi.type.body.copy(fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.Normal),
-        color = OneUi.colors.onSurface.copy(alpha = 0.88f),
-        modifier = Modifier.padding(start = 6.dp, end = 6.dp, top = 20.dp, bottom = 9.dp),
-    )
+private fun BriefEditorialLead(
+    text: String,
+    showDismiss: Boolean = false,
+    onDismiss: () -> Unit = {},
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 6.dp, end = 6.dp, top = 20.dp, bottom = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = text,
+            style = OneUi.type.body.copy(fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.Normal),
+            color = OneUi.colors.onSurface.copy(alpha = 0.88f),
+            modifier = Modifier.weight(1f),
+        )
+        if (showDismiss) {
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "Hide",
+                style = OneUi.type.caption,
+                color = OneUi.colors.onSurfaceTertiary,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .recoilClickable(RecoilKind.Button, CircleShape, onClick = onDismiss)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+        }
+    }
 }
 
 @Composable
@@ -343,13 +388,14 @@ private fun CardCornerActionDot(
 private fun EventsSmartBriefCard(
     events: List<SiContextItem>,
     isTomorrowPreview: Boolean,
+    imminentMinutes: Int? = null,
 ) {
     val c = OneUi.colors
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
     val dayTimeFmt = remember { SimpleDateFormat("EEE HH:mm", Locale.getDefault()) }
 
     if (events.size == 1) {
-        // Ultra-clean single-pill Samsung Now Brief event card (exact match to Image 2!)
+        // Ultra-clean single-pill Samsung Now Brief event card
         val ev = events.first()
         val timeStr = if (ev.timestampMs > 0L) {
             (if (isTomorrowPreview) dayTimeFmt else timeFmt).format(Date(ev.timestampMs))
@@ -360,7 +406,7 @@ private fun EventsSmartBriefCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Box(Modifier.width(3.5.dp).height(18.dp).clip(CircleShape).background(Color(0xFF7B61FF)))
+                Box(Modifier.width(3.5.dp).height(18.dp).clip(CircleShape).background(if (imminentMinutes != null) c.accent else Color(0xFF7B61FF)))
                 if (timeStr.isNotBlank()) {
                     Text(timeStr, style = OneUi.type.body.copy(fontWeight = FontWeight.SemiBold), color = c.onSurface)
                 }
@@ -372,6 +418,13 @@ private fun EventsSmartBriefCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                if (imminentMinutes != null) {
+                    Text(
+                        text = if (imminentMinutes <= 1) "Now" else "In ${imminentMinutes}m",
+                        style = OneUi.type.caption.copy(fontWeight = FontWeight.SemiBold),
+                        color = c.accent,
+                    )
+                }
             }
         }
         return
@@ -483,20 +536,51 @@ private fun BesAndWearableBatteriesCard(
     }
 }
 
-// ─── DIGITAL WELLBEING BAR CHART CARD (matches Image 2!) ─────────────
+// ─── DIGITAL WELLBEING BAR CHART CARD (Daily OR Weekly Mon–Sun report!) ──
 @Composable
-private fun DigitalWellbeingBarCard(snapshot: com.kakao.taxi.data.model.DigitalWellbeingSnapshot) {
+private fun DigitalWellbeingBarCard(
+    snapshot: com.kakao.taxi.data.model.DigitalWellbeingSnapshot,
+    isWeeklyReport: Boolean = false,
+) {
     val c = OneUi.colors
-    val h = snapshot.totalMinutesToday / 60
-    val m = snapshot.totalMinutesToday % 60
+    val minsToShow = if (isWeeklyReport) snapshot.weeklyDailyAverageMinutes else snapshot.totalMinutesToday
+    val h = minsToShow / 60
+    val m = minsToShow % 60
     val totalStr = if (h > 0) "$h h $m m" else "$m m"
 
     FrostedBriefCard {
         Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(totalStr, style = OneUi.type.hero.copy(fontSize = 26.sp, lineHeight = 30.sp), color = c.onSurface)
-            Text("Screen time today", style = OneUi.type.caption, color = c.onSurfaceVariant)
+            Text(
+                if (isWeeklyReport) "Daily average screen time" else "Screen time today",
+                style = OneUi.type.caption,
+                color = c.onSurfaceVariant,
+            )
 
-            if (snapshot.topApps.isNotEmpty()) {
+            if (isWeeklyReport && snapshot.weeklyBars.isNotEmpty()) {
+                val maxMin = snapshot.weeklyBars.maxOf { it.minutes }.coerceAtLeast(60L).toFloat()
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    Modifier.fillMaxWidth().height(92.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    snapshot.weeklyBars.forEach { day ->
+                        val frac = if (day.minutes == 0L) 0.08f else (day.minutes / maxMin).coerceIn(0.14f, 1f)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Bottom) {
+                            Box(
+                                Modifier
+                                    .width(12.dp)
+                                    .height((64.dp * frac))
+                                    .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 4.dp, bottomEnd = 4.dp))
+                                    .background(if (day.minutes > 0L) c.accent else c.surfaceContainer)
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(day.dayLetter, style = OneUi.type.caption, color = c.onSurfaceVariant, maxLines = 1)
+                        }
+                    }
+                }
+            } else if (snapshot.topApps.isNotEmpty()) {
                 val maxMin = snapshot.topApps.maxOf { it.minutes }.coerceAtLeast(1L).toFloat()
                 Spacer(Modifier.height(4.dp))
                 Row(
@@ -848,7 +932,11 @@ private fun SiCategoryBriefCard(
 
 // ─── DEVICE MANAGEMENT ────────────────────────────────────────────────
 @Composable
-private fun DeviceManagementBriefCard(mgmt: com.kakao.taxi.data.model.DeviceManagementSnapshot, siIndexedCount: Int) {
+private fun DeviceManagementBriefCard(
+    mgmt: com.kakao.taxi.data.model.DeviceManagementSnapshot,
+    siIndexedCount: Int,
+    updateAvailable: Boolean = false,
+) {
     val c = OneUi.colors
     FrostedBriefCard {
         Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -867,7 +955,11 @@ private fun DeviceManagementBriefCard(mgmt: com.kakao.taxi.data.model.DeviceMana
                     Text("${"%.1f".format(mgmt.availableRamGb)} GB", style = OneUi.type.sectionHeader, color = c.onSurface)
                 }
             }
-            if (siIndexedCount > 0) Text("System Intelligence · $siIndexedCount items indexed", style = OneUi.type.caption, color = c.accent)
+            if (updateAvailable) {
+                Text("NowBrief update available on GitHub Releases", style = OneUi.type.caption.copy(fontWeight = FontWeight.SemiBold), color = c.accent)
+            } else if (siIndexedCount > 0) {
+                Text("System Intelligence · $siIndexedCount items indexed", style = OneUi.type.caption, color = c.accent)
+            }
         }
     }
 }
