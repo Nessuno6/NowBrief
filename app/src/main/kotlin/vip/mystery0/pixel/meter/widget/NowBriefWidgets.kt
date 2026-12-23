@@ -300,14 +300,15 @@ object NowBriefWidgetUpdater {
         moment: BriefMoment,
         isDark: Boolean,
     ): Bitmap {
-        val density = context.resources.displayMetrics.density.coerceIn(1f, 3f)
-        val w = (widthDp * density).roundToInt().coerceAtLeast(64)
-        val h = (heightDp * density).roundToInt().coerceAtLeast(48)
+        // Keep bitmap compact (< 300 KB) so Binder RemoteViews IPC never hits TransactionTooLargeException
+        val scale = 1.25f
+        val w = (widthDp * scale).roundToInt().coerceIn(80, 420)
+        val h = (heightDp * scale).roundToInt().coerceIn(56, 260)
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         if (!cfg.backgroundEnabled || cfg.opacity <= 0.01f) return bmp
 
         val canvas = Canvas(bmp)
-        val radius = 26f * density
+        val radius = 26f * scale
         val rect = RectF(0f, 0f, w.toFloat(), h.toFloat())
         val colors = gradientColorsFor(cfg, moment, isDark)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

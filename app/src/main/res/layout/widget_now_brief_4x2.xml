@@ -36,10 +36,11 @@
                 android:contentDescription="Now brief"
                 android:src="@drawable/nb_widget_sunrise_badge" />
 
-            <Space
+            <LinearLayout
                 android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1" />
+                android:layout_height="1dp"
+                android:layout_weight="1"
+                android:orientation="horizontal" />
 
             <TextView
                 android:id="@+id/widget_temp"
@@ -51,10 +52,11 @@
                 android:textStyle="bold" />
         </LinearLayout>
 
-        <Space
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_weight="1" />
+            android:layout_weight="1"
+            android:orientation="vertical" />
 
         <!-- Bottom Row: Bold Title + Calm Subtitle + Subtle Moment Pill -->
         <LinearLayout

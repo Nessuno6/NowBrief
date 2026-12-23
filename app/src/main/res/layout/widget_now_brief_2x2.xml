@@ -30,10 +30,11 @@
             android:contentDescription="Now brief"
             android:src="@drawable/nb_widget_sunrise_badge" />
 
-        <Space
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_weight="1" />
+            android:layout_weight="1"
+            android:orientation="vertical" />
 
         <TextView
             android:id="@+id/widget_title"
