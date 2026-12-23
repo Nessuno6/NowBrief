@@ -28,6 +28,18 @@ class MainApplication : Application() {
         GitHubUpdater.scheduleDailyUpdateCheck(this)
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_UI_HIDDEN) {
+            aiCoreEngine.unloadAsync("onTrimMemory($level)")
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        aiCoreEngine.unloadAsync("onLowMemory")
+    }
+
     override fun onTerminate() {
         aiCoreEngine.close()
         super.onTerminate()

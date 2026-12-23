@@ -326,4 +326,12 @@ class NowBriefUnitTest {
             com.kakao.taxi.ui.RemoteImageCache.toSpotifyWebUrl("spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"),
         )
     }
+
+    @Test
+    fun `aicore engine starts unloaded and stays unloaded after close`() {
+        val engine = com.kakao.taxi.ai.AiCoreBriefEngine()
+        assertFalse(engine.isModelLoaded)
+        engine.close()
+        assertFalse(engine.isModelLoaded)
+    }
 }

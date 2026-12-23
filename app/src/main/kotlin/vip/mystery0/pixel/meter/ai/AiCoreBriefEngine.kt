@@ -8,10 +8,15 @@ import com.google.mlkit.genai.prompt.GenerativeModel
 import com.google.mlkit.genai.prompt.TextPart
 import com.google.mlkit.genai.prompt.generateContentRequest
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -37,56 +42,102 @@ data class AiCoreStatus(
 
 /**
  * 100% on-device generative AI engine backed by Android AICore (ML Kit GenAI Prompt API — Gemini Nano).
- * Requires zero API keys and keeps all personal System Intelligence context on the device NPU.
+ *
+ * Strict zero-idle-memory lifecycle:
+ * - Status checks use a short-lived client closed immediately in `finally` (never warms up or pins weights).
+ * - Inference loads/binds AICore strictly on-demand, schedules a 15-second idle auto-unload failsafe,
+ *   and callers invoke [unload] immediately once generation finishes.
+ * - Backgrounding (`ON_STOP` / `onTrimMemory`) also triggers immediate release so no model stays loaded.
  */
 class AiCoreBriefEngine {
 
     companion object {
         private const val TAG = "AiCoreBriefEngine"
+        private const val IDLE_UNLOAD_TIMEOUT_MS = 15_000L
     }
 
     private val mutex = Mutex()
+    private val lifecycleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile
     private var client: GenerativeModel? = null
     private var warmedUp = false
+    private var idleUnloadJob: Job? = null
 
     private val _status = MutableStateFlow(AiCoreStatus())
     val status: StateFlow<AiCoreStatus> = _status.asStateFlow()
 
-    private fun getOrCreateClient(): GenerativeModel {
+    val isModelLoaded: Boolean get() = client != null
+
+    private fun getOrCreateClientLocked(): GenerativeModel {
+        idleUnloadJob?.cancel()
+        idleUnloadJob = null
         return client ?: Generation.getClient().also { client = it }
+    }
+
+    private fun closeClientLocked(reason: String) {
+        idleUnloadJob?.cancel()
+        idleUnloadJob = null
+        val current = client
+        client = null
+        warmedUp = false
+        if (current != null) {
+            runCatching { current.close() }
+            Log.d(TAG, "AICore model client released ($reason)")
+        }
+    }
+
+    private fun scheduleIdleUnloadLocked() {
+        idleUnloadJob?.cancel()
+        idleUnloadJob = lifecycleScope.launch {
+            delay(IDLE_UNLOAD_TIMEOUT_MS)
+            mutex.withLock {
+                closeClientLocked("idle timeout")
+            }
+        }
     }
 
     /**
      * Checks whether Gemini Nano via Android AICore is AVAILABLE, DOWNLOADABLE, DOWNLOADING, or UNAVAILABLE.
+     * Uses a temporary client closed immediately in `finally` so no model stays loaded just from a status probe.
      */
     suspend fun inspectStatus(): AiCoreStatus = withContext(Dispatchers.IO) {
         mutex.withLock {
-            val result = runCatching {
-                when (getOrCreateClient().checkStatus()) {
-                    FeatureStatus.AVAILABLE -> AiCoreStatus(
-                        availability = AiCoreAvailability.READY,
-                        label = "Gemini Nano · AICore Ready",
-                    )
-                    FeatureStatus.DOWNLOADABLE -> AiCoreStatus(
-                        availability = AiCoreAvailability.DOWNLOADABLE,
-                        label = "Gemini Nano available to download",
-                    )
-                    FeatureStatus.DOWNLOADING -> AiCoreStatus(
-                        availability = AiCoreAvailability.DOWNLOADING,
-                        label = "Downloading Gemini Nano…",
-                    )
-                    else -> AiCoreStatus(
-                        availability = AiCoreAvailability.UNAVAILABLE,
-                        label = "AICore unavailable on this device",
-                    )
+            val existing = client
+            val probe = existing ?: runCatching { Generation.getClient() }.getOrNull()
+            val result = try {
+                if (probe == null) {
+                    AiCoreStatus(availability = AiCoreAvailability.UNAVAILABLE, label = "AICore unavailable")
+                } else {
+                    when (probe.checkStatus()) {
+                        FeatureStatus.AVAILABLE -> AiCoreStatus(
+                            availability = AiCoreAvailability.READY,
+                            label = "Gemini Nano · AICore Ready",
+                        )
+                        FeatureStatus.DOWNLOADABLE -> AiCoreStatus(
+                            availability = AiCoreAvailability.DOWNLOADABLE,
+                            label = "Gemini Nano available to download",
+                        )
+                        FeatureStatus.DOWNLOADING -> AiCoreStatus(
+                            availability = AiCoreAvailability.DOWNLOADING,
+                            label = "Downloading Gemini Nano…",
+                        )
+                        else -> AiCoreStatus(
+                            availability = AiCoreAvailability.UNAVAILABLE,
+                            label = "AICore unavailable on this device",
+                        )
+                    }
                 }
-            }.getOrElse { err ->
-                Log.w(TAG, "inspectStatus failed: ${err.message}")
+            } catch (t: Throwable) {
+                Log.w(TAG, "inspectStatus failed: ${t.message}")
                 AiCoreStatus(
                     availability = AiCoreAvailability.UNAVAILABLE,
                     label = "AICore unavailable",
-                    lastError = err.message,
+                    lastError = t.message,
                 )
+            } finally {
+                if (existing == null && probe != null) {
+                    runCatching { probe.close() }
+                }
             }
             _status.value = result
             result
@@ -94,13 +145,18 @@ class AiCoreBriefEngine {
     }
 
     /**
-     * Downloads Gemini Nano via Android AICore if the device reports FeatureStatus.DOWNLOADABLE.
+     * Downloads Gemini Nano via Android AICore if the device reports FeatureStatus.DOWNLOADABLE,
+     * then immediately releases the client when download completes or fails.
      */
     suspend fun downloadModelIfNeeded(onBytesProgress: (Long) -> Unit = {}): Result<Unit> =
         withContext(Dispatchers.IO) {
             mutex.withLock {
+                val model = try {
+                    getOrCreateClientLocked()
+                } catch (t: Throwable) {
+                    return@withLock Result.failure(t)
+                }
                 try {
-                    val model = getOrCreateClient()
                     when (model.checkStatus()) {
                         FeatureStatus.AVAILABLE -> {
                             _status.value = AiCoreStatus(
@@ -129,9 +185,7 @@ class AiCoreBriefEngine {
                     var failed: Throwable? = null
                     model.download().collect { downloadStatus ->
                         when (downloadStatus) {
-                            is DownloadStatus.DownloadStarted -> {
-                                Log.d(TAG, "AICore Gemini Nano download started")
-                            }
+                            is DownloadStatus.DownloadStarted -> Log.d(TAG, "AICore Gemini Nano download started")
                             is DownloadStatus.DownloadProgress -> {
                                 val bytes = downloadStatus.totalBytesDownloaded
                                 val mb = bytes / (1024L * 1024L)
@@ -181,13 +235,16 @@ class AiCoreBriefEngine {
                         lastError = t.message,
                     )
                     Result.failure(t)
+                } finally {
+                    closeClientLocked("download finished")
                 }
             }
         }
 
     /**
      * Runs an on-device prompt against Gemini Nano via AICore.
-     * Automatically warms up once and strips markdown fences if present.
+     * Binds strictly on-demand and arms the 15s idle auto-unload failsafe
+     * (callers should also invoke [unload] immediately when done).
      */
     suspend fun generate(
         systemInstruction: String,
@@ -197,8 +254,9 @@ class AiCoreBriefEngine {
         maxOutputTokens: Int = 512,
     ): Result<String> = withContext(Dispatchers.IO) {
         mutex.withLock {
+            var keepIdleTimer = false
             try {
-                val model = getOrCreateClient()
+                val model = getOrCreateClientLocked()
                 val featureStatus = model.checkStatus()
                 if (featureStatus != FeatureStatus.AVAILABLE) {
                     val state = when (featureStatus) {
@@ -216,6 +274,7 @@ class AiCoreBriefEngine {
                         )
                     }
                     _status.value = state
+                    closeClientLocked("feature unavailable")
                     return@withLock Result.failure(IllegalStateException(state.label))
                 }
 
@@ -246,6 +305,7 @@ class AiCoreBriefEngine {
                     },
                 )
 
+                keepIdleTimer = true
                 val rawText = response.candidates.firstOrNull()?.text?.trim().orEmpty()
                 if (rawText.isBlank()) {
                     Result.failure(IllegalStateException("AICore returned an empty response"))
@@ -253,25 +313,47 @@ class AiCoreBriefEngine {
                     Result.success(stripCodeFences(rawText))
                 }
             } catch (ce: CancellationException) {
+                closeClientLocked("cancelled")
                 throw ce
             } catch (t: Throwable) {
                 Log.w(TAG, "AICore generate failed: ${t.message}")
+                closeClientLocked("error")
                 Result.failure(t)
+            } finally {
+                if (keepIdleTimer && client != null) {
+                    scheduleIdleUnloadLocked()
+                }
             }
         }
     }
 
     /**
-     * Releases the underlying AICore GenerativeModel client.
-     * Call when the owning application/repository scope is torn down.
+     * Immediately releases the AICore GenerativeModel client under lock so zero model
+     * weights or NPU sessions remain bound while idle.
+     */
+    suspend fun unload(reason: String = "explicit unload") = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            closeClientLocked(reason)
+        }
+    }
+
+    /**
+     * Non-blocking release safe to call from Android lifecycle callbacks (`ON_STOP`, `onTrimMemory`).
+     */
+    fun unloadAsync(reason: String = "background/trim") {
+        if (client == null && idleUnloadJob == null) return
+        lifecycleScope.launch {
+            mutex.withLock {
+                closeClientLocked(reason)
+            }
+        }
+    }
+
+    /**
+     * Synchronous release on teardown.
      */
     fun close() {
-        val current = client
-        client = null
-        warmedUp = false
-        if (current != null) {
-            runCatching { current.close() }
-        }
+        closeClientLocked("teardown")
     }
 
     private fun stripCodeFences(raw: String): String {

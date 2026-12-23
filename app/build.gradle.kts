@@ -24,8 +24,8 @@ android {
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
         // Overwritten by CI when building from a vX.Y tag
-        versionCode = 54
-        versionName = "3.11.0"
+        versionCode = 55
+        versionName = "3.12.0"
 
         buildConfigField("String", "GITHUB_OWNER", "\"Nessuno6\"")
         buildConfigField("String", "GITHUB_REPO", "\"NowBrief\"")

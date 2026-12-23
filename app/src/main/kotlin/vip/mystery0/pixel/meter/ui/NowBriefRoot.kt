@@ -226,18 +226,28 @@ fun NowBriefRoot(
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                isNowBarRunning = isServiceRunning(context, NowBriefService::class.java)
-                scope.launch {
-                    briefRepo.refreshAiCoreStatus()
-                    briefRepo.refreshSystemIntelligenceOnly()
-                    hcPermissionsGranted = healthRepo.hasPermissions()
-                    healthRepo.snapshot()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    isNowBarRunning = isServiceRunning(context, NowBriefService::class.java)
+                    scope.launch {
+                        briefRepo.refreshAiCoreStatus()
+                        briefRepo.refreshSystemIntelligenceOnly()
+                        hcPermissionsGranted = healthRepo.hasPermissions()
+                        healthRepo.snapshot()
+                    }
                 }
+                Lifecycle.Event.ON_STOP -> {
+                    // Immediately release AICore model whenever NowBrief leaves foreground
+                    briefRepo.unloadAiModel("activity_stop")
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            briefRepo.unloadAiModel("composable_dispose")
+        }
     }
 
     LaunchedEffect(Unit) {

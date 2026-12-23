@@ -189,6 +189,10 @@ class NowBriefRepository(
         aiCoreEngine.close()
     }
 
+    fun unloadAiModel(reason: String = "ui_background") {
+        aiCoreEngine.unloadAsync(reason)
+    }
+
     suspend fun refreshAiCoreStatus(): AiCoreStatus {
         val status = aiCoreEngine.inspectStatus()
         _briefState.value = _briefState.value.copy(aiCoreStatus = status)
@@ -253,10 +257,20 @@ class NowBriefRepository(
                     )
                 }
 
-                // Stage 2: finish RSS News + On-Device AICore summary + Spotify artwork seamlessly
+                // Stage 2: finish RSS News + single On-Device AICore summary + Spotify artwork,
+                // then IMMEDIATELY unload the AICore model so zero NPU/RAM stays pinned while idle.
                 val news = newsJob.await()
-                val (summary, engineLabel) = generateOnDeviceBrief(weather, news, siSnap)
-                val focus = generateDailyFocus(weather, siSnap)
+                val (summary, engineLabel) = try {
+                    generateOnDeviceBrief(weather, news, siSnap)
+                } finally {
+                    aiCoreEngine.unload("brief generation complete")
+                }
+                val timeOfDay = when {
+                    hour < 12 -> "morning"
+                    hour < 17 -> "afternoon"
+                    else -> "evening"
+                }
+                val focus = buildFallbackFocus(weather, siSnap, timeOfDay)
 
                 val newState = BriefState(
                     summary = summary.copy(focus = focus),
