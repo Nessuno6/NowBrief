@@ -16,6 +16,7 @@ import android.os.Environment
 import android.os.Process
 import android.os.StatFs
 import androidx.core.content.ContextCompat
+import com.kakao.taxi.bes.BesBatteryClient
 import com.kakao.taxi.data.model.AppScreenUsage
 import com.kakao.taxi.data.model.BriefExtendedTelemetry
 import com.kakao.taxi.data.model.DeviceManagementSnapshot
@@ -39,13 +40,18 @@ import java.util.Calendar
 class BriefTelemetryCollector(
     private val context: Context,
     private val siClient: SystemIntelligenceClient,
+    private val besClient: BesBatteryClient,
+    private val dataStore: DataStoreRepository,
 ) {
     suspend fun collect(
         siSnap: SystemIntelligenceSnapshot,
         weather: WeatherData,
+        triggerBesRefresh: Boolean = false,
     ): BriefExtendedTelemetry = withContext(Dispatchers.IO) {
         val wellbeing = readDigitalWellbeing()
         val (btGranted, wearables, cars) = readBluetoothWearablesAndCars()
+        val besConsent = dataStore.getBesBatteryConsentGranted()
+        val besSnapshot = besClient.fetchPairedBatteries(besConsent, triggerRefresh = triggerBesRefresh)
         val deviceMgmt = readDeviceManagement()
 
         val notifs = siSnap.recentNotifications
@@ -94,6 +100,7 @@ class BriefTelemetryCollector(
         BriefExtendedTelemetry(
             wellbeing = wellbeing,
             wearables = wearables,
+            besSnapshot = besSnapshot,
             carDevices = cars,
             hasBluetoothPermission = btGranted,
             deviceManagement = deviceMgmt,

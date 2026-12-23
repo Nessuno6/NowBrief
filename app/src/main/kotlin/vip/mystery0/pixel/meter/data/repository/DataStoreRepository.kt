@@ -115,9 +115,10 @@ class DataStoreRepository(private val dataStore: DataStore<Preferences>) {
         // Stealth mode — app icon hidden from launcher, accessed via QS tile
         val KEY_STEALTH_MODE = booleanPreferencesKey("key_stealth_mode")
 
-        // Samsung Now Brief "Content to include" categories + Custom cards
+        // Samsung Now Brief "Content to include" categories + Custom cards + BES consent
         val KEY_DISABLED_BRIEF_CATEGORIES = stringSetPreferencesKey("key_disabled_brief_categories")
         val KEY_CUSTOM_BRIEF_CARDS = stringPreferencesKey("key_custom_brief_cards")
+        val KEY_BES_BATTERY_CONSENT = booleanPreferencesKey("key_bes_battery_consent")
     }
 
     val isLiveUpdateEnabled: Flow<Boolean> = dataStore.data
@@ -796,6 +797,15 @@ class DataStoreRepository(private val dataStore: DataStore<Preferences>) {
     }
 
     // ── Content to include (all 17 categories enabled by default) ─────────
+
+    val isBesBatteryConsentGranted: Flow<Boolean> = dataStore.data.map { it[KEY_BES_BATTERY_CONSENT] ?: false }
+
+    suspend fun getBesBatteryConsentGranted(): Boolean =
+        dataStore.data.first()[KEY_BES_BATTERY_CONSENT] ?: false
+
+    suspend fun setBesBatteryConsentGranted(granted: Boolean) {
+        dataStore.edit { p -> p[KEY_BES_BATTERY_CONSENT] = granted }
+    }
 
     val enabledBriefCategories: Flow<Set<String>> = dataStore.data.map { prefs ->
         val disabled = prefs[KEY_DISABLED_BRIEF_CATEGORIES].orEmpty()

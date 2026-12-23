@@ -14,8 +14,9 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
 
-    <!-- System Intelligence on-device index permission -->
+    <!-- System Intelligence & Better Ecosystem Services permissions -->
     <uses-permission android:name="com.nessuno6.systemintelligence.permission.ACCESS_INDEXED_FILES" />
+    <uses-permission android:name="com.deangelis.betterecosystemservices.permission.ACCESS_CONNECTED_DEVICES" />
 
     <!-- Android 16 Live Update (Promoted Ongoing) permission -->
 
@@ -206,8 +207,9 @@
     <queries>
         <!-- Required so Health Connect recognises this app as compatible -->
         <package android:name="com.google.android.apps.healthdata" />
-        <!-- Required for System Intelligence ContentProvider visibility -->
+        <!-- Required for System Intelligence & Better Ecosystem Services ContentProvider visibility -->
         <package android:name="com.nessuno6.systemintelligence" />
+        <package android:name="com.deangelis.betterecosystemservices" />
         <intent>
             <action android:name="androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE" />
         </intent>

@@ -64,9 +64,44 @@ data class YouTubePick(
     val query: String,
 )
 
+enum class BesConnectionStatus {
+    NOT_INSTALLED,
+    PERMISSION_REQUIRED,
+    SETUP_REQUIRED_IN_BES,
+    PAUSED,
+    CONNECTED,
+}
+
+data class BesDeviceBattery(
+    val peerId: String,
+    val peerName: String,
+    val deviceName: String,
+    val kind: String,
+    val percent: Int,
+    val charging: Boolean,
+    val isSelf: Boolean = false,
+    val via: String = "",
+    val casePercent: Int = -1,
+    val updatedAtMs: Long = 0L,
+)
+
+data class BesDevicesSnapshot(
+    val status: BesConnectionStatus = BesConnectionStatus.NOT_INSTALLED,
+    val devices: List<BesDeviceBattery> = emptyList(),
+    val onlinePeerCount: Int = 0,
+    val sharingEnabled: Boolean = false,
+)
+
+data class HourlyWeatherSlot(
+    val hourLabel: String,
+    val tempC: Int,
+    val condition: String,
+)
+
 data class BriefExtendedTelemetry(
     val wellbeing: DigitalWellbeingSnapshot = DigitalWellbeingSnapshot(),
     val wearables: List<WearableBatteryItem> = emptyList(),
+    val besSnapshot: BesDevicesSnapshot = BesDevicesSnapshot(),
     val carDevices: List<WearableBatteryItem> = emptyList(),
     val hasBluetoothPermission: Boolean = false,
     val deviceManagement: DeviceManagementSnapshot = DeviceManagementSnapshot(),

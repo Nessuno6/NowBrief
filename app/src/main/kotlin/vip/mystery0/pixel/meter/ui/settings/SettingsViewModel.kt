@@ -15,6 +15,8 @@ import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 import com.kakao.taxi.BuildConfig
 import com.kakao.taxi.ai.AiCoreBriefEngine
+import com.kakao.taxi.bes.BesBatteryClient
+import com.kakao.taxi.data.model.BesDevicesSnapshot
 import com.kakao.taxi.data.model.SystemIntelligenceSnapshot
 import com.kakao.taxi.data.repository.DataStoreRepository
 import com.kakao.taxi.data.repository.NetworkRepository
@@ -31,18 +33,34 @@ class SettingsViewModel(
     private val powerManager: AndroidPowerManager by inject()
     private val aiCoreEngine: AiCoreBriefEngine by inject()
     private val siClient: SystemIntelligenceClient by inject()
+    private val besClient: BesBatteryClient by inject()
     private val briefRepository: NowBriefRepository by inject()
 
     val aiCoreStatus = aiCoreEngine.status
     val siSnapshot = MutableStateFlow(SystemIntelligenceSnapshot())
+    val besSnapshot = MutableStateFlow(BesDevicesSnapshot())
+    val isBesConsentGranted = dataStoreRepo.isBesBatteryConsentGranted
     val manualUpdateStatus = MutableStateFlow<String?>(null)
 
     fun refreshIntelligence() {
         viewModelScope.launch {
             briefRepository.refreshAiCoreStatus()
             siSnapshot.value = briefRepository.refreshSystemIntelligenceOnly()
+            val besConsent = dataStoreRepo.getBesBatteryConsentGranted()
+            besSnapshot.value = besClient.fetchPairedBatteries(besConsent)
         }
     }
+
+    fun setBesBatteryConsent(granted: Boolean) {
+        viewModelScope.launch {
+            dataStoreRepo.setBesBatteryConsentGranted(granted)
+            besSnapshot.value = besClient.fetchPairedBatteries(granted, triggerRefresh = granted)
+            briefRepository.refreshAll()
+        }
+    }
+
+    fun openBesApp(): Boolean = besClient.openBesApp()
+    fun requiresBesRuntimePermission(): Boolean = besClient.requiresSystemRuntimePermission()
 
     fun downloadAiCoreModel() {
         viewModelScope.launch {

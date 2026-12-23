@@ -1,5 +1,7 @@
 package com.kakao.taxi
 
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -10,6 +12,7 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import com.kakao.taxi.bes.BesBatteryClient
 import com.kakao.taxi.data.repository.DataStoreRepository
 import com.kakao.taxi.data.repository.HealthConnectRepository
 import com.kakao.taxi.data.repository.NowBriefRepository
@@ -25,14 +28,16 @@ class MainActivity : ComponentActivity() {
     private val healthRepository: HealthConnectRepository by inject()
     private val dataStoreRepository: DataStoreRepository by inject()
     private val siClient: SystemIntelligenceClient by inject()
+    private val besClient: BesBatteryClient by inject()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+            statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
         enableHighRefreshRate()
+        configureTabletWallpaperBlur()
 
         setContent {
             val darkOverride by viewModel.isDarkThemeEnabled.collectAsState(initial = false)
@@ -44,8 +49,21 @@ class MainActivity : ComponentActivity() {
                     healthRepo = healthRepository,
                     dataStoreRepo = dataStoreRepository,
                     siClient = siClient,
+                    besClient = besClient,
                     initialTab = intent?.getIntExtra(EXTRA_INITIAL_TAB, 0) ?: 0,
+                    onDismissTabletSheet = { finish() },
                 )
+            }
+        }
+    }
+
+    private fun configureTabletWallpaperBlur() {
+        val isTablet = resources.configuration.smallestScreenWidthDp >= 600
+        if (!isTablet) return
+        runCatching {
+            window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                window.setBackgroundBlurRadius(56)
             }
         }
     }

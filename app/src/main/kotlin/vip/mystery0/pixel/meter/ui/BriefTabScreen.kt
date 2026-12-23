@@ -18,9 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -55,13 +53,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kakao.taxi.R
 import com.kakao.taxi.ai.AiCoreAvailability
-import com.kakao.taxi.data.model.BriefCategory
+import com.kakao.taxi.data.BriefMoment
+import com.kakao.taxi.data.RelevantBriefCard
+import com.kakao.taxi.data.model.BesDeviceBattery
 import com.kakao.taxi.data.model.BriefState
-import com.kakao.taxi.data.model.CustomBriefCard
 import com.kakao.taxi.data.model.NewsArticle
 import com.kakao.taxi.data.model.SiConnectionStatus
 import com.kakao.taxi.data.model.SiContextItem
 import com.kakao.taxi.data.model.WeatherData
+import com.kakao.taxi.data.model.WearableBatteryItem
 import com.kakao.taxi.data.model.YouTubePick
 import com.kakao.taxi.data.repository.HealthConnectRepository
 import com.kakao.taxi.oneui.OneUi
@@ -83,403 +83,203 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
+data class BriefCardActions(
+    val onRefresh: () -> Unit,
+    val onDownloadAiCore: () -> Unit,
+    val onRequestSiPermission: () -> Unit,
+    val onOpenSystemIntelligence: () -> Unit,
+    val onGrantBesPermission: () -> Unit,
+    val onOpenBesApp: () -> Unit,
+    val onOpenContentToInclude: () -> Unit,
+    val onOpenWeatherDetail: () -> Unit,
+    val onOpenNewsDetail: () -> Unit,
+    val onOpenVitalsDetail: () -> Unit,
+    val onOpenArticle: (NewsArticle) -> Unit,
+    val onOpenMaps: (String) -> Unit,
+    val onOpenYouTubeSearch: (String) -> Unit,
+    val onCopyNanoBananaPrompt: (String) -> Unit,
+)
+
+fun briefHeadlineForHour(hour: Int): String = when (BriefMoment.fromHour(hour)) {
+    BriefMoment.MORNING -> "Morning brief"
+    BriefMoment.AFTERNOON -> "Afternoon brief"
+    BriefMoment.EVENING -> "Evening brief"
+    BriefMoment.NIGHT -> "Night brief"
+}
+
 /**
- * Full Samsung One UI 9 Now Brief editorial feed supporting all 18 "Content to include" categories.
+ * Renders a single context-relevant Now Brief block (conversational lead sentence + translucent card).
+ * Used identically by both the phone single-column feed and the tablet 2-column floating sheet.
  */
-fun LazyListScope.samsungNowBriefFeed(
+@Composable
+fun RelevantBriefBlock(
+    card: RelevantBriefCard,
     state: BriefState,
-    enabledCategories: Set<String>,
-    customCards: List<CustomBriefCard>,
-    healthSnapshot: HealthConnectRepository.HealthSnapshot?,
     waterCups: Int,
-    isWide: Boolean,
-    isNowBarActive: Boolean,
-    onToggleNowBar: (Boolean) -> Unit,
-    onRefresh: () -> Unit,
-    onDownloadAiCore: () -> Unit,
-    onRequestSiPermission: () -> Unit,
-    onOpenSystemIntelligence: () -> Unit,
-    onRequestUsageAccess: () -> Unit,
-    onRequestBluetoothPermission: () -> Unit,
-    onOpenContentToInclude: () -> Unit,
-    onOpenWeatherDetail: () -> Unit,
-    onOpenNewsDetail: () -> Unit,
-    onOpenVitalsDetail: () -> Unit,
-    onOpenArticle: (NewsArticle) -> Unit,
-    onOpenMaps: (String) -> Unit,
-    onOpenYouTubeSearch: (String) -> Unit,
-    onCopyNanoBananaPrompt: (String) -> Unit,
+    isTablet: Boolean,
+    actions: BriefCardActions,
+    modifier: Modifier = Modifier,
 ) {
-    val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-    val briefHeadline = when {
-        hour < 12 -> "Morning brief"
-        hour < 17 -> "Afternoon brief"
-        hour < 22 -> "Evening brief"
-        else -> "Night brief"
-    }
-    val vibeSubtitle = state.summary.greeting.ifBlank { "Clouds bring a tranquil vibe." }
-    fun isOn(cat: BriefCategory) = cat.key in enabledCategories
-
-    // ── Editorial Hero Header ──
-    item(key = "nb-hero") {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(start = 14.dp, end = 14.dp, top = 56.dp, bottom = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = briefHeadline,
-                style = OneUi.type.hero.copy(fontSize = 34.sp, lineHeight = 40.sp, fontWeight = FontWeight.Bold),
-                color = OneUi.colors.onSurface,
-            )
-            Text(
-                text = vibeSubtitle,
-                style = OneUi.type.listPrimary.copy(fontSize = 17.sp, lineHeight = 23.sp),
-                color = OneUi.colors.onSurface.copy(alpha = 0.85f),
-            )
-        }
-    }
-
-    if (state.isLoading && state.lastUpdated == 0L) {
-        item(key = "nb-loading") {
-            BriefEditorialLead("Preparing your on-device briefing.")
-            FrostedBriefCard {
-                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Gathering weather, health, and System Intelligence…", style = OneUi.type.body, color = OneUi.colors.onSurfaceVariant)
-                    LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth().clip(CircleShape),
-                        color = OneUi.colors.accent,
-                        trackColor = OneUi.colors.surfaceContainer,
-                    )
-                }
-            }
-        }
-        return
-    }
-
-    // 0. Custom cards
-    customCards.forEach { custom ->
-        item(key = "nb-custom-${custom.id}") {
-            BriefEditorialLead(custom.leadText)
-            FrostedBriefCard(onClick = onOpenContentToInclude) {
-                Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text(custom.title, style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = OneUi.colors.onSurface)
-                        CardCornerActionDot(onClick = onOpenContentToInclude)
-                    }
-                    if (custom.body.isNotBlank()) {
-                        Text(custom.body, style = OneUi.type.body, color = OneUi.colors.onSurfaceVariant)
+    Column(modifier.fillMaxWidth()) {
+        BriefEditorialLead(card.leadSentence)
+        when (card) {
+            is RelevantBriefCard.Custom -> {
+                FrostedBriefCard(onClick = actions.onOpenContentToInclude) {
+                    Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(card.card.title, style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = OneUi.colors.onSurface)
+                        if (card.card.body.isNotBlank()) {
+                            Text(card.card.body, style = OneUi.type.body, color = OneUi.colors.onSurfaceVariant)
+                        }
                     }
                 }
             }
-        }
-    }
-
-    // 1. Health and wellness (Sleep score + hypnogram) & 2. Weather (paired on tablet)
-    if (isWide && (isOn(BriefCategory.HEALTH_WELLNESS) || isOn(BriefCategory.WEATHER))) {
-        item(key = "nb-wide-sleep-weather") {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                if (isOn(BriefCategory.HEALTH_WELLNESS)) {
-                    Column(Modifier.weight(1f)) {
-                        BriefEditorialLead("Here's a summary of how you slept.")
-                        SleepScoreBriefCard(sleep = healthSnapshot?.sleep?.primary, onOpenDetail = onOpenVitalsDetail)
-                    }
-                }
-                if (isOn(BriefCategory.WEATHER)) {
-                    Column(Modifier.weight(1f)) {
-                        BriefEditorialLead(buildWeatherLeadSentence(state.weather))
-                        SamsungWeatherGradientCard(
-                            weather = state.weather,
-                            weatherAdvice = state.summary.weatherAdvice,
-                            onOpenDetail = onOpenWeatherDetail,
-                        )
-                    }
-                }
+            is RelevantBriefCard.Sleep -> {
+                SleepScoreBriefCard(sleep = card.breakdown, onOpenDetail = actions.onOpenVitalsDetail)
             }
-        }
-    } else {
-        if (isOn(BriefCategory.HEALTH_WELLNESS)) {
-            item(key = "nb-sleep") {
-                BriefEditorialLead("Here's a summary of how you slept.")
-                SleepScoreBriefCard(sleep = healthSnapshot?.sleep?.primary, onOpenDetail = onOpenVitalsDetail)
-            }
-        }
-        if (isOn(BriefCategory.WEATHER)) {
-            item(key = "nb-weather") {
-                BriefEditorialLead(buildWeatherLeadSentence(state.weather))
+            is RelevantBriefCard.Weather -> {
                 SamsungWeatherGradientCard(
                     weather = state.weather,
                     weatherAdvice = state.summary.weatherAdvice,
-                    onOpenDetail = onOpenWeatherDetail,
+                    showHourlyStrip = isTablet || state.weather.hourlyForecast.isNotEmpty(),
+                    focusTomorrow = card.focusTomorrow,
+                    onOpenDetail = actions.onOpenWeatherDetail,
                 )
             }
-        }
-    }
-
-    // 3. Health and wellness (Energy score)
-    if (isOn(BriefCategory.HEALTH_WELLNESS)) {
-        item(key = "nb-energy") {
-            BriefEditorialLead("Have you checked your energy score yet?")
-            EnergyScoreBriefCard(health = healthSnapshot, waterCups = waterCups, onOpenDetail = onOpenVitalsDetail)
-        }
-    }
-
-    // 4. Digital Wellbeing
-    if (isOn(BriefCategory.DIGITAL_WELLBEING)) {
-        item(key = "nb-wellbeing") {
-            BriefEditorialLead("Here's a look at your screen time today.")
-            DigitalWellbeingBriefCard(
-                snapshot = state.telemetry.wellbeing,
-                onGrantUsageAccess = onRequestUsageAccess,
-            )
-        }
-    }
-
-    // 5. Events and tasks (System Intelligence Calendar)
-    if (isOn(BriefCategory.EVENTS_TASKS)) {
-        item(key = "nb-events") {
-            BriefEditorialLead(scheduleLeadSentence(state))
-            ScheduleBriefCard(
-                state = state,
-                onRequestPermission = onRequestSiPermission,
-                onOpenSystemIntelligence = onOpenSystemIntelligence,
-            )
-        }
-    }
-
-    // 6. Travel (System Intelligence bookings/flights/trains)
-    if (isOn(BriefCategory.TRAVEL) && state.telemetry.travelItems.isNotEmpty()) {
-        item(key = "nb-travel") {
-            BriefEditorialLead("Here's your upcoming travel details.")
-            SiCategoryBriefCard(
-                title = "Travel",
-                accentColor = Color(0xFF3D7CFF),
-                items = state.telemetry.travelItems,
-            )
-        }
-    }
-
-    // 7. Traffic updates
-    if (isOn(BriefCategory.TRAFFIC_UPDATES)) {
-        item(key = "nb-traffic") {
-            BriefEditorialLead("Check road conditions before you head out.")
-            TrafficBriefCard(
-                note = state.telemetry.trafficNote,
-                destination = state.telemetry.trafficDestination,
-                city = state.weather.cityName,
-                onOpenMaps = {
-                    val target = state.telemetry.trafficDestination.ifBlank { state.weather.cityName }
-                    onOpenMaps(target)
-                },
-            )
-        }
-    }
-
-    // 8. Text messages (System Intelligence messaging notifications)
-    if (isOn(BriefCategory.TEXT_MESSAGES) && state.telemetry.textMessageItems.isNotEmpty()) {
-        item(key = "nb-messages") {
-            BriefEditorialLead("Recent messages you might want to check.")
-            SiCategoryBriefCard(
-                title = "Text messages",
-                accentColor = Color(0xFF3D7CFF),
-                items = state.telemetry.textMessageItems,
-            )
-        }
-    }
-
-    // 9. Communication (System Intelligence calls/emails/contacts)
-    if (isOn(BriefCategory.COMMUNICATION) && state.telemetry.communicationItems.isNotEmpty()) {
-        item(key = "nb-communication") {
-            BriefEditorialLead("Here's what you might have missed.")
-            SiCategoryBriefCard(
-                title = "Communication",
-                accentColor = Color(0xFFEE6627),
-                items = state.telemetry.communicationItems,
-                summary = state.summary.personalSummary,
-            )
-        }
-    }
-
-    // 10. Smart home
-    if (isOn(BriefCategory.SMART_HOME) && state.telemetry.smartHomeItems.isNotEmpty()) {
-        item(key = "nb-smarthome") {
-            BriefEditorialLead("Updates from your smart home.")
-            SiCategoryBriefCard(
-                title = "Smart home",
-                accentColor = Color(0xFFF7BC3D),
-                items = state.telemetry.smartHomeItems,
-            )
-        }
-    }
-
-    // 11. Wearable battery alerts
-    if (isOn(BriefCategory.WEARABLE_BATTERY)) {
-        val wearables = state.telemetry.wearables
-        if (wearables.isNotEmpty() || !state.telemetry.hasBluetoothPermission) {
-            item(key = "nb-wearables") {
-                BriefEditorialLead(
-                    if (wearables.any { it.batteryPercent <= 25 }) "One of your wearables is running low."
-                    else "Keep an eye on your connected wearables."
-                )
-                WearableBatteryBriefCard(
-                    wearables = wearables,
-                    hasPermission = state.telemetry.hasBluetoothPermission,
-                    onRequestBluetooth = onRequestBluetoothPermission,
+            is RelevantBriefCard.Events -> {
+                EventsSmartBriefCard(
+                    events = card.events,
+                    isTomorrowPreview = card.isTomorrowPreview,
                 )
             }
-        }
-    }
-
-    // 12. Car information
-    if (isOn(BriefCategory.CAR_INFORMATION) && state.telemetry.carDevices.isNotEmpty()) {
-        item(key = "nb-car") {
-            BriefEditorialLead("Your paired vehicle status.")
-            FrostedBriefCard {
-                Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Car information", style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = OneUi.colors.onSurface)
-                    state.telemetry.carDevices.forEach { car ->
-                        Text("${car.deviceName} · Paired via Bluetooth", style = OneUi.type.body, color = OneUi.colors.onSurfaceVariant)
-                    }
-                }
+            is RelevantBriefCard.Travel -> {
+                SiCategoryBriefCard("Travel", Color(0xFF3D7CFF), card.items)
             }
-        }
-    }
-
-    // 13. Device management
-    if (isOn(BriefCategory.DEVICE_MANAGEMENT)) {
-        item(key = "nb-device") {
-            BriefEditorialLead("Here's how your Galaxy is running.")
-            DeviceManagementBriefCard(
-                mgmt = state.telemetry.deviceManagement,
-                siIndexedCount = state.siSnapshot.stats?.totalItems ?: 0,
-            )
-        }
-    }
-
-    // 14. Gallery stories (real photo memories from System Intelligence PHOTO index!)
-    if (isOn(BriefCategory.GALLERY_STORIES) && state.telemetry.galleryStories.isNotEmpty()) {
-        item(key = "nb-gallery") {
-            BriefEditorialLead("Rediscover recent moments from your gallery.")
-            GalleryStoriesBriefCard(photos = state.telemetry.galleryStories)
-        }
-    }
-
-    // 15. News
-    if (isOn(BriefCategory.NEWS)) {
-        item(key = "nb-news") {
-            BriefEditorialLead("Here's what's making headlines today.")
-            HeadlinesBriefCard(
-                state = state,
-                onOpenArticle = onOpenArticle,
-                onOpenAllNews = onOpenNewsDetail,
-            )
-        }
-    }
-
-    // 16. Music and podcasts
-    if (isOn(BriefCategory.MUSIC_PODCASTS)) {
-        item(key = "nb-music") {
-            BriefEditorialLead("Set the mood for your day.")
-            MusicAndFocusBriefCard(state = state)
-        }
-    }
-
-    // 17. YouTube
-    if (isOn(BriefCategory.YOUTUBE) && state.telemetry.youtubePicks.isNotEmpty()) {
-        item(key = "nb-youtube") {
-            BriefEditorialLead("Videos picked for this time of day.")
-            YouTubeBriefCard(
-                picks = state.telemetry.youtubePicks,
-                onSelectPick = { onOpenYouTubeSearch(it.query) },
-            )
-        }
-    }
-
-    // 18. Nano Banana image creation
-    if (isOn(BriefCategory.NANO_BANANA) && state.telemetry.nanoBananaPrompt.isNotBlank()) {
-        item(key = "nb-nanobanana") {
-            BriefEditorialLead("Try creating something new with Nano Banana.")
-            NanoBananaBriefCard(
-                prompt = state.telemetry.nanoBananaPrompt,
-                onCopyPrompt = { onCopyNanoBananaPrompt(state.telemetry.nanoBananaPrompt) },
-            )
-        }
-    }
-
-    // ── Calm Footer Controls (Content to include + On-Device AICore + Samsung Now Bar live pill) ──
-    item(key = "nb-footer-controls") {
-        Spacer(Modifier.height(26.dp))
-        FrostedBriefCard {
-            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(
-                        Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .background(Brush.linearGradient(OneUiAiGradient.Stops)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(painterResource(R.drawable.oui_tw_ic_ai_assistant), null, tint = OneUiGray.G01, modifier = Modifier.size(18.dp))
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text(state.aiEngineLabel, style = OneUi.type.body.copy(fontWeight = FontWeight.SemiBold), color = OneUi.colors.onSurface)
-                        val detail = when {
-                            state.aiCoreStatus.isDownloading -> state.aiCoreStatus.label
-                            state.aiCoreStatus.isReady -> "On-device NPU · Zero API keys"
-                            state.aiCoreStatus.availability == AiCoreAvailability.DOWNLOADABLE -> "Gemini Nano ready to download"
-                            else -> state.aiCoreStatus.label
+            is RelevantBriefCard.Traffic -> {
+                TrafficBriefCard(
+                    note = card.note,
+                    destination = card.destination,
+                    city = state.weather.cityName,
+                    onOpenMaps = { actions.onOpenMaps(card.destination.ifBlank { state.weather.cityName }) },
+                )
+            }
+            is RelevantBriefCard.DeviceBatteries -> {
+                BesAndWearableBatteriesCard(
+                    besDevices = card.besDevices,
+                    btWearables = card.btWearables,
+                    needsBesPermission = card.needsBesPermission,
+                    onGrantBes = actions.onGrantBesPermission,
+                    onOpenBes = actions.onOpenBesApp,
+                )
+            }
+            is RelevantBriefCard.Energy -> {
+                EnergyScoreBriefCard(health = card.health, waterCups = waterCups, onOpenDetail = actions.onOpenVitalsDetail)
+            }
+            is RelevantBriefCard.DigitalWellbeing -> {
+                DigitalWellbeingBarCard(snapshot = state.telemetry.wellbeing)
+            }
+            is RelevantBriefCard.Messages -> {
+                SiCategoryBriefCard("Text messages", Color(0xFF3D7CFF), card.items)
+            }
+            is RelevantBriefCard.Communication -> {
+                SiCategoryBriefCard("Communication", Color(0xFFEE6627), card.items, summary = state.summary.personalSummary)
+            }
+            is RelevantBriefCard.SmartHome -> {
+                SiCategoryBriefCard("Smart home", Color(0xFFF7BC3D), card.items)
+            }
+            is RelevantBriefCard.DeviceHealth -> {
+                DeviceManagementBriefCard(mgmt = state.telemetry.deviceManagement, siIndexedCount = state.siSnapshot.stats?.totalItems ?: 0)
+            }
+            is RelevantBriefCard.CarInfo -> {
+                FrostedBriefCard {
+                    Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Car information", style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = OneUi.colors.onSurface)
+                        state.telemetry.carDevices.forEach { car ->
+                            Text("${car.deviceName} · Connected via Bluetooth", style = OneUi.type.body, color = OneUi.colors.onSurfaceVariant)
                         }
-                        Text(detail, style = OneUi.type.caption, color = OneUi.colors.onSurfaceVariant)
-                    }
-                    if (state.aiCoreStatus.availability == AiCoreAvailability.DOWNLOADABLE) {
-                        OneUiCapsuleButton("Download", emphasized = true, onClick = onDownloadAiCore)
                     }
                 }
-                HorizontalDivider(thickness = 0.5.dp, color = OneUi.colors.divider)
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Now Bar live pill", style = OneUi.type.body.copy(fontWeight = FontWeight.Medium), color = OneUi.colors.onSurface)
-                        Text(
-                            if (isNowBarActive) "Showing live brief in status bar" else "Off",
-                            style = OneUi.type.caption,
-                            color = if (isNowBarActive) OneUi.colors.accent else OneUi.colors.onSurfaceVariant,
-                        )
+            }
+            is RelevantBriefCard.Gallery -> {
+                GalleryStoriesBriefCard(photos = card.photos)
+            }
+            is RelevantBriefCard.News -> {
+                HeadlinesBriefCard(state = state, onOpenArticle = actions.onOpenArticle, onOpenAllNews = actions.onOpenNewsDetail)
+            }
+            is RelevantBriefCard.Music -> {
+                MusicAndFocusBriefCard(state = state)
+            }
+            is RelevantBriefCard.YouTube -> {
+                YouTubeBriefCard(picks = state.telemetry.youtubePicks, onSelectPick = { actions.onOpenYouTubeSearch(it.query) })
+            }
+            is RelevantBriefCard.NanoBanana -> {
+                NanoBananaBriefCard(prompt = state.telemetry.nanoBananaPrompt, onCopyPrompt = { actions.onCopyNanoBananaPrompt(state.telemetry.nanoBananaPrompt) })
+            }
+            is RelevantBriefCard.SystemIntelligenceConnect -> {
+                FrostedBriefCard {
+                    Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("System Intelligence", style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = OneUi.colors.onSurface)
+                        if (card.status == SiConnectionStatus.PERMISSION_REQUIRED) {
+                            Text("Grant access so NowBrief can remind you of today's and tomorrow's events privately on-device.", style = OneUi.type.body, color = OneUi.colors.onSurfaceVariant)
+                            OneUiCapsuleButton("Grant access", emphasized = true, onClick = actions.onRequestSiPermission)
+                        } else {
+                            Text("Approve NowBrief inside System Intelligence → Privacy to enable personal schedule and message reminders.", style = OneUi.type.body, color = OneUi.colors.onSurfaceVariant)
+                            OneUiCapsuleButton("Open System Intelligence", emphasized = true, onClick = actions.onOpenSystemIntelligence)
+                        }
                     }
-                    Spacer(Modifier.width(12.dp))
-                    OneUiSwitch(checked = isNowBarActive, onCheckedChange = onToggleNowBar)
-                }
-                HorizontalDivider(thickness = 0.5.dp, color = OneUi.colors.divider)
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("Content to include", style = OneUi.type.body.copy(fontWeight = FontWeight.Medium), color = OneUi.colors.onSurface)
-                    OneUiTextButton("Customize", onClick = onOpenContentToInclude)
                 }
             }
         }
     }
+}
 
-    if (state.error != null) {
-        item(key = "nb-error") {
-            Spacer(Modifier.height(14.dp))
-            FrostedBriefCard {
-                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Couldn't refresh everything", style = OneUi.type.body.copy(fontWeight = FontWeight.SemiBold), color = OneUi.colors.negative)
-                    Text(state.error, style = OneUi.type.caption, color = OneUi.colors.onSurfaceVariant)
-                    OneUiCapsuleButton("Try again", onClick = onRefresh)
+@Composable
+fun BriefQuietFooterCard(
+    state: BriefState,
+    isNowBarActive: Boolean,
+    onToggleNowBar: (Boolean) -> Unit,
+    onDownloadAiCore: () -> Unit,
+    onOpenContentToInclude: () -> Unit,
+) {
+    FrostedBriefCard {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(
+                    Modifier.size(30.dp).clip(CircleShape).background(Brush.linearGradient(OneUiAiGradient.Stops)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(painterResource(R.drawable.oui_tw_ic_ai_assistant), null, tint = OneUiGray.G01, modifier = Modifier.size(16.dp))
                 }
+                Column(Modifier.weight(1f)) {
+                    Text(state.aiEngineLabel, style = OneUi.type.body.copy(fontWeight = FontWeight.SemiBold), color = OneUi.colors.onSurface)
+                    val detail = when {
+                        state.aiCoreStatus.isDownloading -> state.aiCoreStatus.label
+                        state.aiCoreStatus.isReady -> "On-device NPU · Zero API keys"
+                        state.aiCoreStatus.availability == AiCoreAvailability.DOWNLOADABLE -> "Gemini Nano ready to download"
+                        else -> state.aiCoreStatus.label
+                    }
+                    Text(detail, style = OneUi.type.caption, color = OneUi.colors.onSurfaceVariant)
+                }
+                if (state.aiCoreStatus.availability == AiCoreAvailability.DOWNLOADABLE) {
+                    OneUiCapsuleButton("Download", emphasized = true, onClick = onDownloadAiCore)
+                }
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = OneUi.colors.divider)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Column(Modifier.weight(1f)) {
+                    Text("Now Bar live pill", style = OneUi.type.body.copy(fontWeight = FontWeight.Medium), color = OneUi.colors.onSurface)
+                    Text(
+                        if (isNowBarActive) "Live in status bar" else "Off",
+                        style = OneUi.type.caption,
+                        color = if (isNowBarActive) OneUi.colors.accent else OneUi.colors.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                OneUiSwitch(checked = isNowBarActive, onCheckedChange = onToggleNowBar)
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = OneUi.colors.divider)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Content to include", style = OneUi.type.body.copy(fontWeight = FontWeight.Medium), color = OneUi.colors.onSurface)
+                OneUiTextButton("Customize", onClick = onOpenContentToInclude)
             }
         }
     }
@@ -489,9 +289,9 @@ fun LazyListScope.samsungNowBriefFeed(
 private fun BriefEditorialLead(text: String) {
     Text(
         text = text,
-        style = OneUi.type.body.copy(fontSize = 15.5.sp, lineHeight = 22.sp, fontWeight = FontWeight.Normal),
+        style = OneUi.type.body.copy(fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.Normal),
         color = OneUi.colors.onSurface.copy(alpha = 0.88f),
-        modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 24.dp, bottom = 10.dp),
+        modifier = Modifier.padding(start = 6.dp, end = 6.dp, top = 20.dp, bottom = 9.dp),
     )
 }
 
@@ -534,33 +334,213 @@ private fun CardCornerActionDot(
             .recoilClickable(RecoilKind.Button, CircleShape, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            painterResource(R.drawable.oui_subscreen_notification_icon_open_app),
-            contentDescription = "Open details",
-            tint = tint,
-            modifier = Modifier.size(13.dp),
-        )
+        Icon(painterResource(R.drawable.oui_subscreen_notification_icon_open_app), "Open details", tint = tint, modifier = Modifier.size(13.dp))
+    }
+}
+
+// ─── COMPACT SAMSUNG EVENT CARD (| 14:30  Esercizi style!) ────────────
+@Composable
+private fun EventsSmartBriefCard(
+    events: List<SiContextItem>,
+    isTomorrowPreview: Boolean,
+) {
+    val c = OneUi.colors
+    val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    val dayTimeFmt = remember { SimpleDateFormat("EEE HH:mm", Locale.getDefault()) }
+
+    if (events.size == 1) {
+        // Ultra-clean single-pill Samsung Now Brief event card (exact match to Image 2!)
+        val ev = events.first()
+        val timeStr = if (ev.timestampMs > 0L) {
+            (if (isTomorrowPreview) dayTimeFmt else timeFmt).format(Date(ev.timestampMs))
+        } else ""
+        FrostedBriefCard {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(Modifier.width(3.5.dp).height(18.dp).clip(CircleShape).background(Color(0xFF7B61FF)))
+                if (timeStr.isNotBlank()) {
+                    Text(timeStr, style = OneUi.type.body.copy(fontWeight = FontWeight.SemiBold), color = c.onSurface)
+                }
+                Text(
+                    ev.title,
+                    style = OneUi.type.body,
+                    color = c.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+        return
+    }
+
+    FrostedBriefCard {
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            events.take(4).forEachIndexed { idx, ev ->
+                if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = c.divider)
+                val timeStr = if (ev.timestampMs > 0L) {
+                    (if (isTomorrowPreview) dayTimeFmt else timeFmt).format(Date(ev.timestampMs))
+                } else ""
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(Modifier.width(3.5.dp).height(26.dp).clip(CircleShape).background(c.accent))
+                    if (timeStr.isNotBlank()) {
+                        Text(timeStr, style = OneUi.type.listSecondary.copy(fontWeight = FontWeight.SemiBold), color = c.accent)
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(ev.title, style = OneUi.type.body.copy(fontWeight = FontWeight.Medium), color = c.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (ev.subtitle.isNotBlank()) {
+                            Text(ev.subtitle, style = OneUi.type.caption, color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ─── BES CROSS-DEVICE + BLUETOOTH WEARABLE BATTERIES CARD ─────────────
+@Composable
+private fun BesAndWearableBatteriesCard(
+    besDevices: List<BesDeviceBattery>,
+    btWearables: List<WearableBatteryItem>,
+    needsBesPermission: Boolean,
+    onGrantBes: () -> Unit,
+    onOpenBes: () -> Unit,
+) {
+    val c = OneUi.colors
+    FrostedBriefCard {
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Connected device batteries", style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = c.onSurface)
+                if (!needsBesPermission) CardCornerActionDot(onClick = onOpenBes)
+            }
+
+            if (needsBesPermission) {
+                Text(
+                    "Grant NowBrief permission to read battery levels of your paired devices from Better Ecosystem Services.",
+                    style = OneUi.type.body,
+                    color = c.onSurfaceVariant,
+                )
+                OneUiCapsuleButton("Allow BES battery access", emphasized = true, onClick = onGrantBes)
+            } else {
+                besDevices.forEachIndexed { idx, dev ->
+                    if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = c.divider)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(dev.deviceName, style = OneUi.type.body.copy(fontWeight = FontWeight.Medium), color = c.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                val sub = buildList {
+                                    if (dev.charging) add("Charging")
+                                    if (dev.casePercent in 0..100) add("Case ${dev.casePercent}%")
+                                    if (dev.via.isNotBlank() && dev.via != "offline") add("BES · ${dev.via.uppercase()}")
+                                }.joinToString(" · ")
+                                if (sub.isNotBlank()) Text(sub, style = OneUi.type.caption, color = c.onSurfaceVariant)
+                            }
+                            Text(
+                                "${dev.percent}%",
+                                style = OneUi.type.sectionHeader,
+                                color = when {
+                                    dev.charging -> c.positive
+                                    dev.percent <= 20 -> c.negative
+                                    dev.percent <= 35 -> c.warning
+                                    else -> c.onSurface
+                                },
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { (dev.percent / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+                            color = when {
+                                dev.charging -> c.positive
+                                dev.percent <= 20 -> c.negative
+                                dev.percent <= 35 -> c.warning
+                                else -> c.accent
+                            },
+                            trackColor = c.surfaceContainer,
+                        )
+                    }
+                }
+                btWearables.forEachIndexed { idx, w ->
+                    if (besDevices.isNotEmpty() || idx > 0) HorizontalDivider(thickness = 0.5.dp, color = c.divider)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(w.deviceName, style = OneUi.type.body, color = c.onSurface, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            "${w.batteryPercent}%",
+                            style = OneUi.type.body.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (w.batteryPercent <= 25) c.negative else c.positive,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ─── DIGITAL WELLBEING BAR CHART CARD (matches Image 2!) ─────────────
+@Composable
+private fun DigitalWellbeingBarCard(snapshot: com.kakao.taxi.data.model.DigitalWellbeingSnapshot) {
+    val c = OneUi.colors
+    val h = snapshot.totalMinutesToday / 60
+    val m = snapshot.totalMinutesToday % 60
+    val totalStr = if (h > 0) "$h h $m m" else "$m m"
+
+    FrostedBriefCard {
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(totalStr, style = OneUi.type.hero.copy(fontSize = 26.sp, lineHeight = 30.sp), color = c.onSurface)
+            Text("Screen time today", style = OneUi.type.caption, color = c.onSurfaceVariant)
+
+            if (snapshot.topApps.isNotEmpty()) {
+                val maxMin = snapshot.topApps.maxOf { it.minutes }.coerceAtLeast(1L).toFloat()
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    Modifier.fillMaxWidth().height(84.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    snapshot.topApps.forEach { app ->
+                        val frac = (app.minutes / maxMin).coerceIn(0.18f, 1f)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Bottom) {
+                            Box(
+                                Modifier
+                                    .width(14.dp)
+                                    .height((56.dp * frac))
+                                    .clip(RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp, bottomStart = 4.dp, bottomEnd = 4.dp))
+                                    .background(c.accent)
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(app.appName.take(9), style = OneUi.type.caption, color = c.onSurfaceVariant, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
 // ─── SLEEP SCORE + HYPNOGRAM ──────────────────────────────────────────
 @Composable
 private fun SleepScoreBriefCard(
-    sleep: HealthConnectRepository.SleepStageBreakdown?,
+    sleep: HealthConnectRepository.SleepStageBreakdown,
     onOpenDetail: () -> Unit,
 ) {
     val c = OneUi.colors
     val score = computeSleepScore(sleep)
     val rating = when {
-        score == null -> "Connect Health"
         score >= 85 -> "Excellent"
         score >= 70 -> "Good"
         score >= 55 -> "Fair"
         else -> "Needs rest"
     }
     val fmt = remember { DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault()) }
-    val startStr = sleep?.sessionStart?.let { fmt.format(it) } ?: "—"
-    val endStr = sleep?.sessionEnd?.let { fmt.format(it) } ?: "—"
+    val startStr = sleep.sessionStart?.let { fmt.format(it) } ?: "—"
+    val endStr = sleep.sessionEnd?.let { fmt.format(it) } ?: "—"
 
     FrostedBriefCard(onClick = onOpenDetail) {
         Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
@@ -570,17 +550,13 @@ private fun SleepScoreBriefCard(
             }
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                Column(Modifier.width(92.dp)) {
-                    Text(score?.toString() ?: "—", style = OneUi.type.displayBold.copy(fontSize = 42.sp, lineHeight = 46.sp), color = c.onSurface)
+                Column(Modifier.width(88.dp)) {
+                    Text(score.toString(), style = OneUi.type.displayBold.copy(fontSize = 42.sp, lineHeight = 46.sp), color = c.onSurface)
                     Spacer(Modifier.height(4.dp))
                     Text(rating, style = OneUi.type.body.copy(fontWeight = FontWeight.SemiBold), color = c.accent)
                 }
                 Column(Modifier.weight(1f)) {
-                    SleepHypnogramCanvas(
-                        segments = sleep?.segments.orEmpty(),
-                        hasData = sleep != null,
-                        modifier = Modifier.fillMaxWidth().height(64.dp),
-                    )
+                    SleepHypnogramCanvas(segments = sleep.segments, modifier = Modifier.fillMaxWidth().height(64.dp))
                     Spacer(Modifier.height(6.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(startStr, style = OneUi.type.caption, color = c.onSurfaceVariant)
@@ -595,14 +571,12 @@ private fun SleepScoreBriefCard(
 @Composable
 private fun SleepHypnogramCanvas(
     segments: List<HealthConnectRepository.SleepStageSegment>,
-    hasData: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val awakeColor = Color(0xFFE94E8A)
     val remColor = Color(0xFFB5A8FA)
     val lightColor = Color(0xFF6B4FE8)
     val deepColor = Color(0xFF4721B8)
-    val placeholderColor = OneUi.colors.onSurfaceVariant.copy(alpha = 0.22f)
 
     Canvas(modifier) {
         val w = size.width
@@ -611,17 +585,6 @@ private fun SleepHypnogramCanvas(
         val yRem = h * 0.42f
         val yLight = h * 0.68f
         val yDeep = h * 0.90f
-
-        if (!hasData) {
-            val pts = listOf(0.0f to yLight, 0.18f to yDeep, 0.34f to yRem, 0.52f to yLight, 0.68f to yDeep, 0.84f to yRem, 1.0f to yLight)
-            for (i in 0 until pts.lastIndex) {
-                val (x1, y1) = pts[i]
-                val (x2, y2) = pts[i + 1]
-                drawLine(placeholderColor, Offset(x1 * w, y1), Offset(x2 * w, y1), strokeWidth = 4.dp.toPx(), cap = StrokeCap.Round)
-                drawLine(placeholderColor, Offset(x2 * w, y1), Offset(x2 * w, y2), strokeWidth = 1.5.dp.toPx())
-            }
-            return@Canvas
-        }
 
         val effectiveSegments = segments.ifEmpty {
             listOf(
@@ -648,9 +611,7 @@ private fun SleepHypnogramCanvas(
                     3 -> yDeep to deepColor
                     else -> yLight to lightColor
                 }
-                prevY?.let { py ->
-                    drawLine(color.copy(alpha = 0.55f), Offset(x1, py), Offset(x1, y), strokeWidth = 1.5.dp.toPx())
-                }
+                prevY?.let { py -> drawLine(color.copy(alpha = 0.55f), Offset(x1, py), Offset(x1, y), strokeWidth = 1.5.dp.toPx()) }
                 drawLine(color, Offset(x1, y), Offset(x2, y), strokeWidth = 5.dp.toPx(), cap = StrokeCap.Round)
                 prevY = y
             }
@@ -658,8 +619,7 @@ private fun SleepHypnogramCanvas(
     }
 }
 
-private fun computeSleepScore(sleep: HealthConnectRepository.SleepStageBreakdown?): Int? {
-    if (sleep == null || sleep.actualMinutes <= 0L) return null
+private fun computeSleepScore(sleep: HealthConnectRepository.SleepStageBreakdown): Int {
     val durationScore = ((sleep.actualMinutes.toFloat() / 460f).coerceIn(0f, 1f) * 55f)
     val effScore = ((sleep.efficiency / 100f).coerceIn(0f, 1f) * 25f)
     val restorativeRatio = if (sleep.actualMinutes > 0) {
@@ -669,11 +629,13 @@ private fun computeSleepScore(sleep: HealthConnectRepository.SleepStageBreakdown
     return (durationScore + effScore + stageScore).roundToInt().coerceIn(35, 99)
 }
 
-// ─── SAMSUNG BLUE GRADIENT WEATHER CARD ───────────────────────────────
+// ─── SAMSUNG BLUE GRADIENT WEATHER CARD (with hourly strip!) ──────────
 @Composable
 private fun SamsungWeatherGradientCard(
     weather: WeatherData,
     weatherAdvice: String,
+    showHourlyStrip: Boolean,
+    focusTomorrow: Boolean,
     onOpenDetail: () -> Unit,
 ) {
     val isDark = OneUi.colors.isDark
@@ -681,7 +643,7 @@ private fun SamsungWeatherGradientCard(
     val isNight = hour < 6 || hour >= 20
     val gradColors = when {
         isDark || isNight -> listOf(Color(0xFF283E7A), Color(0xFF1A2D5C))
-        weather.condition.contains("Rain", ignoreCase = true) || weather.condition.contains("Storm", ignoreCase = true) ->
+        weather.condition.contains("Rain", true) || weather.condition.contains("Storm", true) ->
             listOf(Color(0xFF6B85C2), Color(0xFF7CA4DC))
         else -> listOf(Color(0xFF87A7F8), Color(0xFF7CC1F7))
     }
@@ -697,19 +659,9 @@ private fun SamsungWeatherGradientCard(
         }
     } ?: weatherAdvice.ifBlank { "Feels like ${weather.feelsLike.toInt()}°C right now" }
 
-    val tomorrowHeading = when {
-        weather.tomorrowCondition.contains("Clear", ignoreCase = true) -> "Sunny Day Ahead"
-        weather.tomorrowCondition.contains("Rain", ignoreCase = true) -> "Rain Ahead Tomorrow"
-        weather.tomorrowCondition.isNotBlank() -> "Tomorrow's Outlook"
-        else -> "Air Quality & UV"
-    }
-    val tomorrowBody = when {
-        weather.tomorrowCondition.isNotBlank() && weather.tomorrowHighTemp != null && weather.tomorrowLowTemp != null ->
-            "Expect ${weather.tomorrowCondition.lowercase()} tomorrow (${weather.tomorrowHighTemp.toInt()}° / ${weather.tomorrowLowTemp.toInt()}°)"
-        weather.airQualityLabel.isNotBlank() ->
-            "Air quality is ${weather.airQualityLabel} · UV index ${weather.uvIndex}"
-        else -> weatherAdvice.ifBlank { "Sunrise ${weather.sunrise} · Sunset ${weather.sunset}" }
-    }
+    val tomorrowBody = if (weather.tomorrowCondition.isNotBlank() && weather.tomorrowHighTemp != null && weather.tomorrowLowTemp != null) {
+        "Expect ${weather.tomorrowCondition.lowercase()} tomorrow (${weather.tomorrowHighTemp.toInt()}° / ${weather.tomorrowLowTemp.toInt()}°)"
+    } else weatherAdvice.ifBlank { "Sunrise ${weather.sunrise} · Sunset ${weather.sunset}" }
 
     Box(
         Modifier
@@ -729,7 +681,7 @@ private fun SamsungWeatherGradientCard(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         Text(
                             "${weather.temperature.roundToInt()}°",
-                            style = OneUi.type.displayLight.copy(fontSize = 54.sp, lineHeight = 58.sp, fontWeight = FontWeight.Light),
+                            style = OneUi.type.displayLight.copy(fontSize = 52.sp, lineHeight = 56.sp, fontWeight = FontWeight.Light),
                             color = OneUiGray.G01,
                         )
                         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -743,26 +695,43 @@ private fun SamsungWeatherGradientCard(
                             Text(weather.cityName, style = OneUi.type.listSecondary, color = OneUiGray.G01.copy(alpha = 0.85f), maxLines = 1)
                         }
                     }
-                    WeatherIllustrationCanvas(condition = weather.condition, isNight = isNight, modifier = Modifier.size(54.dp))
+                    WeatherIllustrationCanvas(condition = weather.condition, isNight = isNight, modifier = Modifier.size(50.dp))
                 }
                 Box(Modifier.align(Alignment.TopEnd)) {
                     CardCornerActionDot(onDarkSurface = true, onClick = onOpenDetail)
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            if (showHourlyStrip && weather.hourlyForecast.isNotEmpty()) {
+                Spacer(Modifier.height(14.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    weather.hourlyForecast.take(6).forEach { slot ->
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(slot.hourLabel, style = OneUi.type.caption, color = OneUiGray.G01.copy(alpha = 0.78f))
+                            WeatherIllustrationCanvas(condition = slot.condition, isNight = isNight, modifier = Modifier.size(22.dp))
+                            Text("${slot.tempC}°", style = OneUi.type.listSecondary.copy(fontWeight = FontWeight.SemiBold), color = OneUiGray.G01)
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
             HorizontalDivider(thickness = 0.5.dp, color = OneUiGray.G01.copy(alpha = 0.22f))
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
 
-            Text("Today's Temperature", style = OneUi.type.listSecondary, color = OneUiGray.G01.copy(alpha = 0.78f))
-            Spacer(Modifier.height(2.dp))
-            Text(tempComparison, style = OneUi.type.body.copy(fontWeight = FontWeight.SemiBold), color = OneUiGray.G01)
-
-            Spacer(Modifier.height(14.dp))
-
-            Text(tomorrowHeading, style = OneUi.type.listSecondary, color = OneUiGray.G01.copy(alpha = 0.78f))
-            Spacer(Modifier.height(2.dp))
-            Text(tomorrowBody, style = OneUi.type.body.copy(fontWeight = FontWeight.SemiBold), color = OneUiGray.G01)
+            if (focusTomorrow) {
+                Text("Tomorrow's Outlook", style = OneUi.type.listSecondary, color = OneUiGray.G01.copy(alpha = 0.78f))
+                Spacer(Modifier.height(2.dp))
+                Text(tomorrowBody, style = OneUi.type.body.copy(fontWeight = FontWeight.SemiBold), color = OneUiGray.G01)
+            } else {
+                Text("Today's Temperature", style = OneUi.type.listSecondary, color = OneUiGray.G01.copy(alpha = 0.78f))
+                Spacer(Modifier.height(2.dp))
+                Text(tempComparison, style = OneUi.type.body.copy(fontWeight = FontWeight.SemiBold), color = OneUiGray.G01)
+                Spacer(Modifier.height(12.dp))
+                Text("Tomorrow's Outlook", style = OneUi.type.listSecondary, color = OneUiGray.G01.copy(alpha = 0.78f))
+                Spacer(Modifier.height(2.dp))
+                Text(tomorrowBody, style = OneUi.type.body.copy(fontWeight = FontWeight.SemiBold), color = OneUiGray.G01)
+            }
         }
     }
 }
@@ -772,8 +741,8 @@ private fun WeatherIllustrationCanvas(condition: String, isNight: Boolean, modif
     Canvas(modifier) {
         val w = size.width
         val h = size.height
-        val isRain = condition.contains("Rain", ignoreCase = true) || condition.contains("Drizzle", ignoreCase = true) || condition.contains("Storm", ignoreCase = true)
-        val isClear = condition.contains("Clear", ignoreCase = true)
+        val isRain = condition.contains("Rain", true) || condition.contains("Drizzle", true) || condition.contains("Storm", true)
+        val isClear = condition.contains("Clear", true)
         if (isClear) {
             drawCircle(if (isNight) Color(0xFFFFE58F) else Color(0xFFFFCE45), radius = w * 0.30f, center = Offset(w * 0.52f, h * 0.48f))
             return@Canvas
@@ -788,40 +757,29 @@ private fun WeatherIllustrationCanvas(condition: String, isNight: Boolean, modif
         if (isRain) {
             val dropColor = Color(0xFFB3E5FC)
             listOf(0.32f, 0.50f, 0.68f).forEach { fx ->
-                drawLine(dropColor, Offset(w * fx, h * 0.78f), Offset(w * fx - 3.dp.toPx(), h * 0.92f), strokeWidth = 2.4.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(dropColor, Offset(w * fx, h * 0.78f), Offset(w * fx - 2.dp.toPx(), h * 0.92f), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
             }
         }
-    }
-}
-
-private fun buildWeatherLeadSentence(w: WeatherData): String {
-    val hi = w.highTemp.roundToInt()
-    val lo = w.lowTemp.roundToInt()
-    return if (w.cityName != "Unknown" && (hi != 0 || lo != 0)) {
-        "${w.condition}. Highs up to ${hi}°C and lows around ${lo}°C."
-    } else {
-        "${w.condition} in ${w.cityName} at ${w.temperature.roundToInt()}°C."
     }
 }
 
 // ─── ENERGY SCORE ─────────────────────────────────────────────────────
 @Composable
 private fun EnergyScoreBriefCard(
-    health: HealthConnectRepository.HealthSnapshot?,
+    health: HealthConnectRepository.HealthSnapshot,
     waterCups: Int,
     onOpenDetail: () -> Unit,
 ) {
     val c = OneUi.colors
-    val sleepScore = computeSleepScore(health?.sleep?.primary)
-    val steps = health?.steps?.takeIf { it >= 0L }
+    val sleepScore = health.sleep?.primary?.let { computeSleepScore(it) }
+    val steps = health.steps.takeIf { it >= 0L }
     val energyScore = when {
         sleepScore != null && steps != null -> ((sleepScore * 0.65f) + ((steps / 8000f).coerceIn(0f, 1f) * 35f)).roundToInt().coerceIn(40, 99)
         sleepScore != null -> sleepScore
         steps != null -> (55 + ((steps / 8000f).coerceIn(0f, 1f) * 40f)).roundToInt()
-        else -> null
+        else -> 75
     }
     val energyLabel = when {
-        energyScore == null -> "Tap to sync Health Connect"
         energyScore >= 85 -> "High energy"
         energyScore >= 70 -> "Balanced"
         else -> "Take it easy"
@@ -836,11 +794,11 @@ private fun EnergyScoreBriefCard(
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(energyScore?.toString() ?: "—", style = OneUi.type.displayBold.copy(fontSize = 42.sp, lineHeight = 46.sp), color = c.onSurface)
+                    Text(energyScore.toString(), style = OneUi.type.displayBold.copy(fontSize = 42.sp, lineHeight = 46.sp), color = c.onSurface)
                     Text(energyLabel, style = OneUi.type.body.copy(fontWeight = FontWeight.SemiBold), color = c.positive)
                     val meta = buildList {
                         if (steps != null) add("%,d steps".format(steps))
-                        health?.heartRate?.latestBpm?.let { add("$it bpm") }
+                        health.heartRate?.latestBpm?.let { add("$it bpm") }
                         if (waterCups > 0) add("$waterCups cups water")
                     }.joinToString(" · ")
                     if (meta.isNotBlank()) Text(meta, style = OneUi.type.caption, color = c.onSurfaceVariant)
@@ -860,102 +818,7 @@ private fun EnergyScoreBriefCard(
     }
 }
 
-// ─── DIGITAL WELLBEING ────────────────────────────────────────────────
-@Composable
-private fun DigitalWellbeingBriefCard(
-    snapshot: com.kakao.taxi.data.model.DigitalWellbeingSnapshot,
-    onGrantUsageAccess: () -> Unit,
-) {
-    val c = OneUi.colors
-    FrostedBriefCard {
-        Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Digital Wellbeing", style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = c.onSurface)
-            if (!snapshot.hasUsagePermission) {
-                Text("Allow Usage Access to see your daily screen time and top apps.", style = OneUi.type.body, color = c.onSurfaceVariant)
-                OneUiCapsuleButton("Allow Usage Access", onClick = onGrantUsageAccess)
-            } else {
-                val h = snapshot.totalMinutesToday / 60
-                val m = snapshot.totalMinutesToday % 60
-                Text(if (h > 0) "${h}h ${m}m" else "${m}m", style = OneUi.type.hero, color = c.onSurface)
-                if (snapshot.topApps.isNotEmpty()) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        snapshot.topApps.forEach { app ->
-                            Column(Modifier.weight(1f)) {
-                                Text(app.appName, style = OneUi.type.caption.copy(fontWeight = FontWeight.Medium), color = c.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${app.minutes}m", style = OneUi.type.caption, color = c.positive)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-// ─── SCHEDULE (SYSTEM INTELLIGENCE) ───────────────────────────────────
-private fun scheduleLeadSentence(state: BriefState): String = when (state.siSnapshot.status) {
-    SiConnectionStatus.CONNECTED ->
-        if (state.siSnapshot.calendarEvents.isNotEmpty()) "Here's what's coming up on your schedule."
-        else "Your upcoming schedule looks clear."
-    SiConnectionStatus.PERMISSION_REQUIRED -> "Connect System Intelligence to see your schedule."
-    SiConnectionStatus.LOCKED_IN_SI -> "Approve NowBrief inside System Intelligence."
-    SiConnectionStatus.NOT_INSTALLED -> "Personalize your brief with System Intelligence."
-}
-
-@Composable
-private fun ScheduleBriefCard(
-    state: BriefState,
-    onRequestPermission: () -> Unit,
-    onOpenSystemIntelligence: () -> Unit,
-) {
-    val c = OneUi.colors
-    val snap = state.siSnapshot
-    FrostedBriefCard {
-        Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Events and tasks", style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = c.onSurface)
-                if (snap.status == SiConnectionStatus.CONNECTED) {
-                    Text("${snap.stats?.totalItems ?: 0} indexed", style = OneUi.type.caption, color = c.onSurfaceVariant)
-                }
-            }
-            when (snap.status) {
-                SiConnectionStatus.CONNECTED -> {
-                    if (snap.calendarEvents.isEmpty()) {
-                        Text("No calendar events scheduled over the next 7 days.", style = OneUi.type.body, color = c.onSurfaceVariant)
-                    } else {
-                        snap.calendarEvents.take(4).forEachIndexed { idx, ev ->
-                            val timeLabel = if (ev.timestampMs > 0L) {
-                                SimpleDateFormat("EEE, MMM d · h:mm a", Locale.getDefault()).format(Date(ev.timestampMs))
-                            } else ""
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Box(Modifier.width(3.5.dp).height(34.dp).clip(CircleShape).background(c.accent))
-                                Column(Modifier.weight(1f)) {
-                                    Text(ev.title, style = OneUi.type.body.copy(fontWeight = FontWeight.SemiBold), color = c.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    val sub = listOf(timeLabel, ev.subtitle).filter { it.isNotBlank() }.joinToString(" · ")
-                                    if (sub.isNotBlank()) Text(sub, style = OneUi.type.caption, color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                            if (idx < snap.calendarEvents.take(4).lastIndex) HorizontalDivider(thickness = 0.5.dp, color = c.divider)
-                        }
-                    }
-                }
-                SiConnectionStatus.PERMISSION_REQUIRED -> {
-                    Text("Grant on-device access to System Intelligence for private calendar and notification awareness.", style = OneUi.type.body, color = c.onSurfaceVariant)
-                    OneUiCapsuleButton("Grant access", emphasized = true, onClick = onRequestPermission)
-                }
-                SiConnectionStatus.LOCKED_IN_SI -> {
-                    Text("System Intelligence's Zero-Trust Privacy lock is active. Open System Intelligence → Privacy to approve NowBrief.", style = OneUi.type.body, color = c.onSurfaceVariant)
-                    OneUiCapsuleButton("Open System Intelligence", emphasized = true, onClick = onOpenSystemIntelligence)
-                }
-                SiConnectionStatus.NOT_INSTALLED -> {
-                    Text("Install System Intelligence to bring private on-device calendar and notification context into NowBrief.", style = OneUi.type.body, color = c.onSurfaceVariant)
-                }
-            }
-        }
-    }
-}
-
-// ─── SYSTEM INTELLIGENCE BUCKET CARD (Travel / Comm / Messages / Smart Home) ──
+// ─── SYSTEM INTELLIGENCE BUCKET CARD ──────────────────────────────────
 @Composable
 private fun SiCategoryBriefCard(
     title: String,
@@ -967,9 +830,7 @@ private fun SiCategoryBriefCard(
     FrostedBriefCard {
         Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(title, style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = c.onSurface)
-            if (summary.isNotBlank()) {
-                Text(summary, style = OneUi.type.body, color = c.onSurfaceVariant)
-            }
+            if (summary.isNotBlank()) Text(summary, style = OneUi.type.body, color = c.onSurfaceVariant)
             items.take(3).forEachIndexed { idx, item ->
                 if (idx > 0 || summary.isNotBlank()) HorizontalDivider(thickness = 0.5.dp, color = c.divider)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -977,40 +838,7 @@ private fun SiCategoryBriefCard(
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(item.title, style = OneUi.type.body.copy(fontWeight = FontWeight.Medium), color = c.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         val detail = item.shortDescription.ifBlank { item.subtitle }
-                        if (detail.isNotBlank()) {
-                            Text(detail, style = OneUi.type.caption, color = c.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-// ─── WEARABLE BATTERY ALERTS ──────────────────────────────────────────
-@Composable
-private fun WearableBatteryBriefCard(
-    wearables: List<com.kakao.taxi.data.model.WearableBatteryItem>,
-    hasPermission: Boolean,
-    onRequestBluetooth: () -> Unit,
-) {
-    val c = OneUi.colors
-    FrostedBriefCard {
-        Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Wearable battery alerts", style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = c.onSurface)
-            if (!hasPermission) {
-                Text("Allow Nearby Devices access to monitor connected Galaxy Watch or Buds battery levels.", style = OneUi.type.body, color = c.onSurfaceVariant)
-                OneUiCapsuleButton("Allow Bluetooth", onClick = onRequestBluetooth)
-            } else {
-                wearables.forEachIndexed { idx, w ->
-                    if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = c.divider)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text(w.deviceName, style = OneUi.type.body, color = c.onSurface, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            "${w.batteryPercent}%",
-                            style = OneUi.type.body.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (w.batteryPercent <= 25) c.negative else c.positive,
-                        )
+                        if (detail.isNotBlank()) Text(detail, style = OneUi.type.caption, color = c.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -1020,10 +848,7 @@ private fun WearableBatteryBriefCard(
 
 // ─── DEVICE MANAGEMENT ────────────────────────────────────────────────
 @Composable
-private fun DeviceManagementBriefCard(
-    mgmt: com.kakao.taxi.data.model.DeviceManagementSnapshot,
-    siIndexedCount: Int,
-) {
+private fun DeviceManagementBriefCard(mgmt: com.kakao.taxi.data.model.DeviceManagementSnapshot, siIndexedCount: Int) {
     val c = OneUi.colors
     FrostedBriefCard {
         Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1031,11 +856,7 @@ private fun DeviceManagementBriefCard(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Column(Modifier.weight(1f)) {
                     Text("Battery", style = OneUi.type.caption, color = c.onSurfaceVariant)
-                    Text(
-                        if (mgmt.batteryPercent >= 0) "${mgmt.batteryPercent}%" else "—",
-                        style = OneUi.type.sectionHeader,
-                        color = if (mgmt.isCharging) c.positive else c.onSurface,
-                    )
+                    Text(if (mgmt.batteryPercent >= 0) "${mgmt.batteryPercent}%" else "—", style = OneUi.type.sectionHeader, color = if (mgmt.batteryPercent in 1..25) c.negative else c.onSurface)
                 }
                 Column(Modifier.weight(1f)) {
                     Text("Free storage", style = OneUi.type.caption, color = c.onSurfaceVariant)
@@ -1046,21 +867,14 @@ private fun DeviceManagementBriefCard(
                     Text("${"%.1f".format(mgmt.availableRamGb)} GB", style = OneUi.type.sectionHeader, color = c.onSurface)
                 }
             }
-            if (siIndexedCount > 0) {
-                Text("System Intelligence index healthy · $siIndexedCount items on-device", style = OneUi.type.caption, color = c.accent)
-            }
+            if (siIndexedCount > 0) Text("System Intelligence · $siIndexedCount items indexed", style = OneUi.type.caption, color = c.accent)
         }
     }
 }
 
-// ─── TRAFFIC UPDATES ──────────────────────────────────────────────────
+// ─── TRAFFIC ──────────────────────────────────────────────────────────
 @Composable
-private fun TrafficBriefCard(
-    note: String,
-    destination: String,
-    city: String,
-    onOpenMaps: () -> Unit,
-) {
+private fun TrafficBriefCard(note: String, destination: String, city: String, onOpenMaps: () -> Unit) {
     val c = OneUi.colors
     FrostedBriefCard(onClick = onOpenMaps) {
         Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1069,16 +883,12 @@ private fun TrafficBriefCard(
                 CardCornerActionDot(onClick = onOpenMaps)
             }
             Text(note, style = OneUi.type.body, color = c.onSurfaceVariant)
-            Text(
-                if (destination.isNotBlank()) "Check route to $destination" else "Check live traffic around $city",
-                style = OneUi.type.caption.copy(fontWeight = FontWeight.SemiBold),
-                color = c.accent,
-            )
+            Text(if (destination.isNotBlank()) "Check route to $destination" else "Check live traffic in $city", style = OneUi.type.caption.copy(fontWeight = FontWeight.SemiBold), color = c.accent)
         }
     }
 }
 
-// ─── GALLERY STORIES (System Intelligence Photos) ─────────────────────
+// ─── GALLERY STORIES ──────────────────────────────────────────────────
 @Composable
 private fun GalleryStoriesBriefCard(photos: List<SiContextItem>) {
     val c = OneUi.colors
@@ -1086,10 +896,7 @@ private fun GalleryStoriesBriefCard(photos: List<SiContextItem>) {
     FrostedBriefCard {
         Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Gallery stories", style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = c.onSurface)
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 photos.take(6).forEach { photo ->
                     var thumb by remember(photo.uri) { mutableStateOf<Bitmap?>(null) }
                     LaunchedEffect(photo.uri) {
@@ -1102,34 +909,10 @@ private fun GalleryStoriesBriefCard(photos: List<SiContextItem>) {
                             }.getOrNull()
                         }
                     }
-                    Box(
-                        Modifier
-                            .size(width = 112.dp, height = 136.dp)
-                            .clip(OneUiShapes.TileSmall)
-                            .background(c.surfaceContainer),
-                        contentAlignment = Alignment.BottomStart,
-                    ) {
-                        thumb?.let { bmp ->
-                            Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = photo.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.matchParentSize(),
-                            )
-                        }
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .background(Brush.verticalGradient(listOf(Color.Transparent, OneUiGray.G100.copy(alpha = 0.7f))))
-                                .padding(8.dp),
-                        ) {
-                            Text(
-                                photo.shortDescription.ifBlank { photo.title }.take(28),
-                                style = OneUi.type.caption,
-                                color = OneUiGray.G01,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                    Box(Modifier.size(width = 112.dp, height = 136.dp).clip(OneUiShapes.TileSmall).background(c.surfaceContainer), contentAlignment = Alignment.BottomStart) {
+                        thumb?.let { bmp -> Image(bmp.asImageBitmap(), photo.title, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize()) }
+                        Box(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, OneUiGray.G100.copy(alpha = 0.7f)))).padding(8.dp)) {
+                            Text(photo.shortDescription.ifBlank { photo.title }.take(28), style = OneUi.type.caption, color = OneUiGray.G01, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -1140,11 +923,7 @@ private fun GalleryStoriesBriefCard(photos: List<SiContextItem>) {
 
 // ─── HEADLINES ────────────────────────────────────────────────────────
 @Composable
-private fun HeadlinesBriefCard(
-    state: BriefState,
-    onOpenArticle: (NewsArticle) -> Unit,
-    onOpenAllNews: () -> Unit,
-) {
+private fun HeadlinesBriefCard(state: BriefState, onOpenArticle: (NewsArticle) -> Unit, onOpenAllNews: () -> Unit) {
     val c = OneUi.colors
     FrostedBriefCard {
         Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1152,15 +931,11 @@ private fun HeadlinesBriefCard(
                 Text("News", style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = c.onSurface)
                 CardCornerActionDot(onClick = onOpenAllNews)
             }
-            if (state.summary.newsSummary.isNotBlank()) {
-                Text(state.summary.newsSummary, style = OneUi.type.body, color = c.onSurfaceVariant)
-            }
+            if (state.summary.newsSummary.isNotBlank()) Text(state.summary.newsSummary, style = OneUi.type.body, color = c.onSurfaceVariant)
             state.news.take(3).forEach { article ->
                 HorizontalDivider(thickness = 0.5.dp, color = c.divider)
                 Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
                         .recoilClickable(RecoilKind.List, RoundedCornerShape(12.dp), enabled = article.url.isNotBlank()) { onOpenArticle(article) }
                         .padding(vertical = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1173,7 +948,7 @@ private fun HeadlinesBriefCard(
     }
 }
 
-// ─── MUSIC & PODCASTS + FOCUS ─────────────────────────────────────────
+// ─── MUSIC & FOCUS ────────────────────────────────────────────────────
 @Composable
 private fun MusicAndFocusBriefCard(state: BriefState) {
     val c = OneUi.colors
@@ -1200,22 +975,14 @@ private fun MusicAndFocusBriefCard(state: BriefState) {
                 focus.steps.split(".").map { it.trim() }.filter { it.isNotBlank() }.forEachIndexed { idx, step ->
                     val done = checkedSteps[idx] == true
                     Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(OneUiShapes.TileSmall)
-                            .recoilClickable(RecoilKind.List, OneUiShapes.TileSmall) { checkedSteps[idx] = !done }
-                            .padding(vertical = 4.dp),
+                        Modifier.fillMaxWidth().clip(OneUiShapes.TileSmall).recoilClickable(RecoilKind.List, OneUiShapes.TileSmall) { checkedSteps[idx] = !done }.padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Box(Modifier.size(20.dp).clip(CircleShape).background(if (done) c.positive else c.surfaceContainer), contentAlignment = Alignment.Center) {
                             if (done) Icon(painterResource(R.drawable.nb_ic_check), null, tint = OneUiGray.G01, modifier = Modifier.size(13.dp))
                         }
-                        Text(
-                            step,
-                            style = OneUi.type.listSecondary.copy(textDecoration = if (done) TextDecoration.LineThrough else TextDecoration.None),
-                            color = if (done) c.onSurfaceTertiary else c.onSurfaceVariant,
-                        )
+                        Text(step, style = OneUi.type.listSecondary.copy(textDecoration = if (done) TextDecoration.LineThrough else TextDecoration.None), color = if (done) c.onSurfaceTertiary else c.onSurfaceVariant)
                     }
                 }
             }
@@ -1225,10 +992,7 @@ private fun MusicAndFocusBriefCard(state: BriefState) {
 
 // ─── YOUTUBE ──────────────────────────────────────────────────────────
 @Composable
-private fun YouTubeBriefCard(
-    picks: List<YouTubePick>,
-    onSelectPick: (YouTubePick) -> Unit,
-) {
+private fun YouTubeBriefCard(picks: List<YouTubePick>, onSelectPick: (YouTubePick) -> Unit) {
     val c = OneUi.colors
     FrostedBriefCard {
         Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1236,11 +1000,7 @@ private fun YouTubeBriefCard(
             picks.forEachIndexed { idx, pick ->
                 if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = c.divider)
                 Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .recoilClickable(RecoilKind.List, RoundedCornerShape(12.dp)) { onSelectPick(pick) }
-                        .padding(vertical = 4.dp),
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).recoilClickable(RecoilKind.List, RoundedCornerShape(12.dp)) { onSelectPick(pick) }.padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -1257,20 +1017,14 @@ private fun YouTubeBriefCard(
     }
 }
 
-// ─── NANO BANANA IMAGE CREATION ───────────────────────────────────────
+// ─── NANO BANANA ──────────────────────────────────────────────────────
 @Composable
-private fun NanoBananaBriefCard(
-    prompt: String,
-    onCopyPrompt: () -> Unit,
-) {
+private fun NanoBananaBriefCard(prompt: String, onCopyPrompt: () -> Unit) {
     val c = OneUi.colors
     FrostedBriefCard {
         Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(
-                    Modifier.size(30.dp).clip(CircleShape).background(Brush.linearGradient(OneUiAiGradient.Stops)),
-                    contentAlignment = Alignment.Center,
-                ) {
+                Box(Modifier.size(30.dp).clip(CircleShape).background(Brush.linearGradient(OneUiAiGradient.Stops)), contentAlignment = Alignment.Center) {
                     Icon(painterResource(R.drawable.oui_tw_ic_ai_assistant), null, tint = OneUiGray.G01, modifier = Modifier.size(16.dp))
                 }
                 Text("Nano Banana image creation", style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = c.onSurface)

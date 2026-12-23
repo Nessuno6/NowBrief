@@ -15,6 +15,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,25 +27,30 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -53,9 +61,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
@@ -65,6 +77,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.kakao.taxi.BuildConfig
 import com.kakao.taxi.R
+import com.kakao.taxi.bes.BesBatteryClient
+import com.kakao.taxi.data.BriefRelevanceEngine
 import com.kakao.taxi.data.model.BriefCategory
 import com.kakao.taxi.data.repository.DataStoreRepository
 import com.kakao.taxi.data.repository.HealthConnectRepository
@@ -73,20 +87,19 @@ import com.kakao.taxi.oneui.OneUi
 import com.kakao.taxi.oneui.OneUiAction
 import com.kakao.taxi.oneui.OneUiBriefAtmosphere
 import com.kakao.taxi.oneui.OneUiCapsuleButton
-import com.kakao.taxi.oneui.OneUiDimens
-import com.kakao.taxi.oneui.OneUiGoToTop
+import com.kakao.taxi.oneui.OneUiGray
 import com.kakao.taxi.oneui.OneUiHeroScaffold
 import com.kakao.taxi.oneui.OneUiShapes
 import com.kakao.taxi.oneui.OneUiTextButton
-import com.kakao.taxi.oneui.OneUiTopActionPill
-import com.kakao.taxi.oneui.OneUiTopEdgeVeil
+import com.kakao.taxi.oneui.RecoilKind
+import com.kakao.taxi.oneui.recoilClickable
 import com.kakao.taxi.service.NowBriefService
 import com.kakao.taxi.si.SystemIntelligenceClient
 import com.kakao.taxi.ui.settings.SettingsActivity
 import com.kakao.taxi.util.isServiceRunning
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.launch
+import java.util.Calendar
 
 private const val PAGE_BRIEF = 0
 private const val PAGE_WEATHER = 1
@@ -101,7 +114,9 @@ fun NowBriefRoot(
     healthRepo: HealthConnectRepository,
     dataStoreRepo: DataStoreRepository,
     siClient: SystemIntelligenceClient,
+    besClient: BesBatteryClient,
     initialTab: Int = 0,
+    onDismissTabletSheet: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -123,6 +138,7 @@ fun NowBriefRoot(
     var activePage by rememberSaveable { mutableIntStateOf(initialTab.coerceIn(0, 4)) }
     var selectedNewsCategory by rememberSaveable { mutableStateOf("All") }
     var showCustomCardsDialog by rememberSaveable { mutableStateOf(false) }
+    var showCornerMenu by remember { mutableStateOf(false) }
     var waterCups by rememberSaveable { mutableIntStateOf(0) }
     var hcPermissionsGranted by remember { mutableStateOf(false) }
     var isNowBarRunning by remember { mutableStateOf(isServiceRunning(context, NowBriefService::class.java)) }
@@ -167,10 +183,13 @@ fun NowBriefRoot(
         }
     }
 
-    val bluetoothLauncher = rememberLauncherForActivityResult(
+    val besPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) scope.launch { briefRepo.refreshAll() }
+    ) {
+        scope.launch {
+            dataStoreRepo.setBesBatteryConsentGranted(true)
+            briefRepo.refreshAll()
+        }
     }
 
     val hcPermissionLauncher = rememberLauncherForActivityResult(
@@ -243,291 +262,358 @@ fun NowBriefRoot(
 
     val liveState = briefState.copy(aiCoreStatus = aiCoreLive)
     val openSettings = { context.startActivity(Intent(context, SettingsActivity::class.java)) }
-    val refreshAction = OneUiAction(
-        icon = painterResource(R.drawable.nb_ic_refresh),
-        label = "Refresh brief",
-        onClick = {
+
+    val cardActions = BriefCardActions(
+        onRefresh = {
             scope.launch {
                 briefRepo.refreshAll()
                 healthRepo.snapshot()
             }
         },
-    )
-    val contentConfigAction = OneUiAction(
-        icon = painterResource(R.drawable.oui_ic_quick_settings),
-        label = "Content to include",
-        onClick = { activePage = PAGE_CONTENT_TO_INCLUDE },
-    )
-    val settingsAction = OneUiAction(
-        icon = painterResource(R.drawable.oui_tw_ic_ab_setting_mtrl),
-        label = "Settings",
-        onClick = openSettings,
-    )
-    val backToBriefAction = OneUiAction(
-        icon = painterResource(R.drawable.nb_ic_back),
-        label = "Back to brief",
-        onClick = { activePage = PAGE_BRIEF },
-    )
-
-    OneUiBriefAtmosphere {
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            val isWide = maxWidth >= 600.dp
-
-            if (activePage == PAGE_BRIEF) {
-                val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-                val showGoTop by remember { derivedStateOf { briefListState.firstVisibleItemIndex > 3 } }
-
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-                    LazyColumn(
-                        state = briefListState,
-                        modifier = Modifier
-                            .widthIn(max = if (isWide) 980.dp else 640.dp)
-                            .fillMaxSize()
-                            .hazeSource(hazeState),
-                        contentPadding = PaddingValues(
-                            start = if (isWide) 24.dp else 18.dp,
-                            end = if (isWide) 24.dp else 18.dp,
-                            bottom = navBottom + 44.dp,
-                        ),
-                    ) {
-                        samsungNowBriefFeed(
-                            state = liveState,
-                            enabledCategories = enabledCategories,
-                            customCards = customCards,
-                            healthSnapshot = healthSnapshot,
-                            waterCups = waterCups,
-                            isWide = isWide,
-                            isNowBarActive = isNowBarRunning,
-                            onToggleNowBar = ::toggleNowBar,
-                            onRefresh = { scope.launch { briefRepo.refreshAll() } },
-                            onDownloadAiCore = { scope.launch { briefRepo.downloadAiCoreModel() } },
-                            onRequestSiPermission = {
-                                siPermissionLauncher.launch(SystemIntelligenceClient.PERMISSION_ACCESS_INDEXED_FILES)
-                            },
-                            onOpenSystemIntelligence = { siClient.openSystemIntelligenceApp() },
-                            onRequestUsageAccess = {
-                                context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
-                            },
-                            onRequestBluetoothPermission = {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                    bluetoothLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
-                                }
-                            },
-                            onOpenContentToInclude = { activePage = PAGE_CONTENT_TO_INCLUDE },
-                            onOpenWeatherDetail = { activePage = PAGE_WEATHER },
-                            onOpenNewsDetail = { activePage = PAGE_NEWS },
-                            onOpenVitalsDetail = { activePage = PAGE_VITALS },
-                            onOpenArticle = { article ->
-                                if (article.url.isNotBlank()) {
-                                    runCatching {
-                                        CustomTabsIntent.Builder().build().launchUrl(context, article.url.toUri())
-                                    }.onFailure {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, article.url.toUri()))
-                                    }
-                                }
-                            },
-                            onOpenMaps = { target ->
-                                val geoUri = Uri.parse("geo:0,0?q=${Uri.encode(target)}")
-                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, geoUri)) }
-                            },
-                            onOpenYouTubeSearch = { q ->
-                                val ytUri = Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode(q)}")
-                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, ytUri)) }
-                            },
-                            onCopyNanoBananaPrompt = { prompt ->
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText("Nano Banana prompt", prompt))
-                                Toast.makeText(context, "Prompt copied — paste into Gemini or Nano Banana", Toast.LENGTH_SHORT).show()
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://gemini.google.com/app")))
-                                }
-                            },
-                        )
-                    }
-
-                    OneUiTopEdgeVeil(hazeState, Modifier.align(Alignment.TopCenter))
-
-                    OneUiTopActionPill(
-                        actions = listOf(refreshAction, contentConfigAction, settingsAction),
-                        hazeState = hazeState,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .statusBarsPadding()
-                            .padding(top = OneUiDimens.TopPillTopOffset, end = OneUiDimens.TopPillEndMargin),
-                    )
-
-                    OneUiGoToTop(
-                        visible = showGoTop,
-                        icon = painterResource(R.drawable.nb_ic_chevron_up),
-                        hazeState = hazeState,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
-                            .padding(bottom = 16.dp),
-                    ) {
-                        scope.launch { briefListState.animateScrollToItem(0) }
-                    }
-                }
+        onDownloadAiCore = { scope.launch { briefRepo.downloadAiCoreModel() } },
+        onRequestSiPermission = {
+            siPermissionLauncher.launch(SystemIntelligenceClient.PERMISSION_ACCESS_INDEXED_FILES)
+        },
+        onOpenSystemIntelligence = { siClient.openSystemIntelligenceApp() },
+        onGrantBesPermission = {
+            if (besClient.requiresSystemRuntimePermission()) {
+                besPermissionLauncher.launch(BesBatteryClient.PERMISSION_BES_DEVICES)
             } else {
-                val (pageTitle, pageSub, pageListState) = when (activePage) {
-                    PAGE_WEATHER -> Triple("Weather", liveState.weather.cityName, weatherListState)
-                    PAGE_NEWS -> Triple("Headlines", "${liveState.news.size} keyless RSS stories", newsListState)
-                    PAGE_CONTENT_TO_INCLUDE -> Triple("Content to include", "${enabledCategories.size} of ${BriefCategory.entries.size} enabled", contentListState)
-                    else -> Triple("Vitals & health", "Health Connect & Now Bar", vitalsListState)
+                scope.launch {
+                    dataStoreRepo.setBesBatteryConsentGranted(true)
+                    briefRepo.refreshAll()
                 }
-                OneUiHeroScaffold(
-                    title = pageTitle,
-                    subtitle = pageSub,
-                    actions = if (activePage == PAGE_CONTENT_TO_INCLUDE) emptyList() else listOf(refreshAction),
-                    upIcon = painterResource(R.drawable.nb_ic_chevron_up),
-                    hazeState = hazeState,
-                    listState = pageListState,
-                    backAction = backToBriefAction,
-                    transparentBackground = activePage != PAGE_CONTENT_TO_INCLUDE,
-                    maxContentWidth = if (isWide && activePage != PAGE_CONTENT_TO_INCLUDE) 980.dp else 680.dp,
-                ) {
-                    when (activePage) {
-                        PAGE_CONTENT_TO_INCLUDE -> contentToIncludeList(
-                            enabledKeys = enabledCategories,
-                            customCards = customCards,
-                            onToggleCategory = { cat, on ->
-                                scope.launch { dataStoreRepo.setBriefCategoryEnabled(cat.key, on) }
-                            },
-                            onOpenCustomCards = { showCustomCardsDialog = true },
-                        )
-                        PAGE_WEATHER -> weatherTabContent(
-                            weather = liveState.weather,
-                            weatherSummary = liveState.summary.weatherSummary,
-                            weatherAdvice = liveState.summary.weatherAdvice,
-                            isWide = isWide,
-                        )
-                        PAGE_NEWS -> newsTabContent(
-                            articles = liveState.news,
-                            selectedCategory = selectedNewsCategory,
-                            onSelectCategory = { selectedNewsCategory = it },
-                            isWide = isWide,
-                            onOpenArticle = { article ->
-                                if (article.url.isNotBlank()) {
-                                    runCatching {
-                                        CustomTabsIntent.Builder().build().launchUrl(context, article.url.toUri())
-                                    }.onFailure {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, article.url.toUri()))
+            }
+        },
+        onOpenBesApp = { besClient.openBesApp() },
+        onOpenContentToInclude = { activePage = PAGE_CONTENT_TO_INCLUDE },
+        onOpenWeatherDetail = { activePage = PAGE_WEATHER },
+        onOpenNewsDetail = { activePage = PAGE_NEWS },
+        onOpenVitalsDetail = { activePage = PAGE_VITALS },
+        onOpenArticle = { article ->
+            if (article.url.isNotBlank()) {
+                runCatching { CustomTabsIntent.Builder().build().launchUrl(context, article.url.toUri()) }
+                    .onFailure { context.startActivity(Intent(Intent.ACTION_VIEW, article.url.toUri())) }
+            }
+        },
+        onOpenMaps = { target ->
+            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=${Uri.encode(target)}"))) }
+        },
+        onOpenYouTubeSearch = { q ->
+            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode(q)}"))) }
+        },
+        onCopyNanoBananaPrompt = { prompt ->
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("Nano Banana prompt", prompt))
+            Toast.makeText(context, "Prompt copied — paste into Gemini or Nano Banana", Toast.LENGTH_SHORT).show()
+            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://gemini.google.com/app"))) }
+        },
+    )
+
+    val relevantCards = remember(liveState, healthSnapshot, enabledCategories, customCards) {
+        BriefRelevanceEngine.selectRelevantCards(
+            state = liveState,
+            health = healthSnapshot,
+            enabledCategories = enabledCategories,
+            customCards = customCards,
+        )
+    }
+
+    val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+    val heroTitle = briefHeadlineForHour(hour)
+    val heroSubtitle = liveState.summary.greeting.ifBlank { "A calm look at what's ahead." }
+
+    val cornerMenuButton: @Composable () -> Unit = {
+        Box {
+            val btnBg = if (OneUi.colors.isDark) Color(0x99262A36) else Color(0xCCFCFCFF)
+            Box(
+                Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(btnBg)
+                    .border(0.75.dp, OneUi.colors.glassRim, CircleShape)
+                    .recoilClickable(RecoilKind.Button, CircleShape) { showCornerMenu = true },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painterResource(R.drawable.oui_tw_ic_ab_setting_mtrl),
+                    contentDescription = "Brief options",
+                    tint = OneUi.colors.onSurface,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+            DropdownMenu(
+                expanded = showCornerMenu,
+                onDismissRequest = { showCornerMenu = false },
+                modifier = Modifier.background(OneUi.colors.surface),
+            ) {
+                DropdownMenuItem(
+                    text = { Text("Content to include", style = OneUi.type.body, color = OneUi.colors.onSurface) },
+                    onClick = { showCornerMenu = false; activePage = PAGE_CONTENT_TO_INCLUDE },
+                )
+                DropdownMenuItem(
+                    text = { Text("Refresh now", style = OneUi.type.body, color = OneUi.colors.onSurface) },
+                    onClick = { showCornerMenu = false; cardActions.onRefresh() },
+                )
+                DropdownMenuItem(
+                    text = { Text(if (isNowBarRunning) "Turn off Now Bar pill" else "Turn on Now Bar pill", style = OneUi.type.body, color = OneUi.colors.onSurface) },
+                    onClick = { showCornerMenu = false; toggleNowBar(!isNowBarRunning) },
+                )
+                DropdownMenuItem(
+                    text = { Text("Settings", style = OneUi.type.body, color = OneUi.colors.onSurface) },
+                    onClick = { showCornerMenu = false; openSettings() },
+                )
+            }
+        }
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val isTablet = maxWidth >= 600.dp
+
+        val mainBriefContent: @Composable () -> Unit = {
+            OneUiBriefAtmosphere {
+                if (activePage == PAGE_BRIEF) {
+                    val navBottom = if (isTablet) 0.dp else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                    PullToRefreshBox(
+                        isRefreshing = liveState.isLoading,
+                        onRefresh = cardActions.onRefresh,
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        LazyColumn(
+                            state = briefListState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                start = if (isTablet) 28.dp else 18.dp,
+                                end = if (isTablet) 28.dp else 18.dp,
+                                top = if (isTablet) 24.dp else 0.dp,
+                                bottom = navBottom + 36.dp,
+                            ),
+                        ) {
+                            // Clean seamless top header — ZERO gray veil bar, ZERO bulky 3-icon toolbar
+                            item(key = "nb-editorial-header") {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .then(if (!isTablet) Modifier.statusBarsPadding() else Modifier)
+                                        .padding(top = if (isTablet) 4.dp else 36.dp, bottom = 6.dp),
+                                ) {
+                                    Column(
+                                        Modifier.padding(start = 6.dp, end = 48.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = heroTitle,
+                                            style = OneUi.type.hero.copy(fontSize = if (isTablet) 30.sp else 34.sp, lineHeight = 38.sp, fontWeight = FontWeight.Bold),
+                                            color = OneUi.colors.onSurface,
+                                        )
+                                        Text(
+                                            text = heroSubtitle,
+                                            style = OneUi.type.listPrimary.copy(fontSize = 16.5.sp, lineHeight = 22.sp),
+                                            color = OneUi.colors.onSurface.copy(alpha = 0.84f),
+                                        )
+                                    }
+                                    Box(Modifier.align(Alignment.TopEnd)) {
+                                        cornerMenuButton()
                                     }
                                 }
-                            },
-                            onRefresh = { scope.launch { briefRepo.refreshAll() } },
-                        )
-                        else -> vitalsTabContent(
-                            healthSnapshot = healthSnapshot,
-                            hcAvailable = healthRepo.isAvailable,
-                            hcPermissionsGranted = hcPermissionsGranted,
-                            waterCups = waterCups,
-                            onAddWater = {
-                                waterCups = (waterCups + 1).coerceAtMost(20)
-                                scope.launch { dataStoreRepo.saveWaterCups(waterCups) }
-                            },
-                            onRemoveWater = {
-                                waterCups = (waterCups - 1).coerceAtLeast(0)
-                                scope.launch { dataStoreRepo.saveWaterCups(waterCups) }
-                            },
-                            onRequestHealthPermissions = {
-                                hcPermissionLauncher.launch(healthRepo.requiredPermissions)
-                            },
-                            onRefreshHealth = {
-                                scope.launch { healthRepo.snapshot() }
-                            },
-                            speed = speed,
-                            speedUnit = speedUnit,
-                            compactSpeed = compactSpeed,
-                            isSpeedMeterRunning = isSpeedRunning,
-                            onToggleSpeedMeter = { enabled ->
-                                if (enabled) viewModel.startService() else viewModel.stopService()
-                            },
-                            isWide = isWide,
-                        )
+                            }
+
+                            if (liveState.isLoading && liveState.lastUpdated == 0L) {
+                                item(key = "nb-initial-load") {
+                                    Spacer(Modifier.height(16.dp))
+                                    LinearProgressIndicator(
+                                        modifier = Modifier.fillMaxWidth().clip(CircleShape),
+                                        color = OneUi.colors.accent,
+                                        trackColor = OneUi.colors.surfaceContainer,
+                                    )
+                                }
+                            } else if (isTablet) {
+                                // True Samsung Tablet 2-column balanced masonry inside the centered floating card!
+                                val leftCol = relevantCards.filterIndexed { i, _ -> i % 2 == 0 }
+                                val rightCol = relevantCards.filterIndexed { i, _ -> i % 2 == 1 }
+                                item(key = "nb-tablet-masonry") {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(20.dp),
+                                        verticalAlignment = Alignment.Top,
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            leftCol.forEach { card ->
+                                                RelevantBriefBlock(card, liveState, waterCups, isTablet = true, actions = cardActions)
+                                            }
+                                        }
+                                        Column(Modifier.weight(1f)) {
+                                            rightCol.forEach { card ->
+                                                RelevantBriefBlock(card, liveState, waterCups, isTablet = true, actions = cardActions)
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                // Phone single-column feed: ONLY relevant cards for this exact moment!
+                                items(relevantCards.size, key = { relevantCards[it].stableKey }) { idx ->
+                                    RelevantBriefBlock(relevantCards[idx], liveState, waterCups, isTablet = false, actions = cardActions)
+                                }
+                            }
+
+                            item(key = "nb-quiet-footer") {
+                                Spacer(Modifier.height(26.dp))
+                                BriefQuietFooterCard(
+                                    state = liveState,
+                                    isNowBarActive = isNowBarRunning,
+                                    onToggleNowBar = ::toggleNowBar,
+                                    onDownloadAiCore = cardActions.onDownloadAiCore,
+                                    onOpenContentToInclude = cardActions.onOpenContentToInclude,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    val backToBriefAction = OneUiAction(painterResource(R.drawable.nb_ic_back), "Back") { activePage = PAGE_BRIEF }
+                    val refreshAction = OneUiAction(painterResource(R.drawable.nb_ic_refresh), "Refresh", cardActions.onRefresh)
+                    val (pageTitle, pageSub, pageListState) = when (activePage) {
+                        PAGE_WEATHER -> Triple("Weather", liveState.weather.cityName, weatherListState)
+                        PAGE_NEWS -> Triple("Headlines", "${liveState.news.size} keyless RSS stories", newsListState)
+                        PAGE_CONTENT_TO_INCLUDE -> Triple("Content to include", "${enabledCategories.size} of ${BriefCategory.entries.size} enabled", contentListState)
+                        else -> Triple("Vitals & health", "Health Connect & Now Bar", vitalsListState)
+                    }
+                    OneUiHeroScaffold(
+                        title = pageTitle,
+                        subtitle = pageSub,
+                        actions = if (activePage == PAGE_CONTENT_TO_INCLUDE) emptyList() else listOf(refreshAction),
+                        upIcon = painterResource(R.drawable.nb_ic_chevron_up),
+                        hazeState = hazeState,
+                        listState = pageListState,
+                        backAction = backToBriefAction,
+                        transparentBackground = activePage != PAGE_CONTENT_TO_INCLUDE,
+                        maxContentWidth = 680.dp,
+                    ) {
+                        when (activePage) {
+                            PAGE_CONTENT_TO_INCLUDE -> contentToIncludeList(
+                                enabledKeys = enabledCategories,
+                                customCards = customCards,
+                                onToggleCategory = { cat, on -> scope.launch { dataStoreRepo.setBriefCategoryEnabled(cat.key, on) } },
+                                onOpenCustomCards = { showCustomCardsDialog = true },
+                            )
+                            PAGE_WEATHER -> weatherTabContent(
+                                weather = liveState.weather,
+                                weatherSummary = liveState.summary.weatherSummary,
+                                weatherAdvice = liveState.summary.weatherAdvice,
+                                isWide = isTablet,
+                            )
+                            PAGE_NEWS -> newsTabContent(
+                                articles = liveState.news,
+                                selectedCategory = selectedNewsCategory,
+                                onSelectCategory = { selectedNewsCategory = it },
+                                isWide = isTablet,
+                                onOpenArticle = cardActions.onOpenArticle,
+                                onRefresh = cardActions.onRefresh,
+                            )
+                            else -> vitalsTabContent(
+                                healthSnapshot = healthSnapshot,
+                                hcAvailable = healthRepo.isAvailable,
+                                hcPermissionsGranted = hcPermissionsGranted,
+                                waterCups = waterCups,
+                                onAddWater = {
+                                    waterCups = (waterCups + 1).coerceAtMost(20)
+                                    scope.launch { dataStoreRepo.saveWaterCups(waterCups) }
+                                },
+                                onRemoveWater = {
+                                    waterCups = (waterCups - 1).coerceAtLeast(0)
+                                    scope.launch { dataStoreRepo.saveWaterCups(waterCups) }
+                                },
+                                onRequestHealthPermissions = { hcPermissionLauncher.launch(healthRepo.requiredPermissions) },
+                                onRefreshHealth = { scope.launch { healthRepo.snapshot() } },
+                                speed = speed,
+                                speedUnit = speedUnit,
+                                compactSpeed = compactSpeed,
+                                isSpeedMeterRunning = isSpeedRunning,
+                                onToggleSpeedMeter = { enabled -> if (enabled) viewModel.startService() else viewModel.stopService() },
+                                isWide = isTablet,
+                            )
+                        }
                     }
                 }
             }
+        }
+
+        if (isTablet) {
+            // Samsung Tablet Now Brief floating centered rounded card over blurred live wallpaper!
+            val sheetShape = RoundedCornerShape(28.dp)
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {
+                            if (activePage != PAGE_BRIEF) activePage = PAGE_BRIEF else onDismissTabletSheet()
+                        },
+                    )
+                    .padding(horizontal = 32.dp, vertical = 32.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier
+                        .widthIn(max = 760.dp)
+                        .fillMaxWidth()
+                        .fillMaxHeight(0.88f)
+                        .shadow(24.dp, sheetShape, ambientColor = OneUiGray.G100.copy(alpha = 0.20f), spotColor = OneUiGray.G100.copy(alpha = 0.25f))
+                        .clip(sheetShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}, // consume clicks inside sheet
+                        ),
+                ) {
+                    mainBriefContent()
+                }
+            }
+        } else {
+            // Phone full-bleed edge-to-edge Now Brief
+            mainBriefContent()
         }
     }
 
     if (showCustomCardsDialog) {
         CustomCardsManagerDialog(
             cards = customCards,
-            onAddCard = { title, lead, body ->
-                scope.launch { dataStoreRepo.addCustomBriefCard(title, lead, body) }
-            },
-            onDeleteCard = { id ->
-                scope.launch { dataStoreRepo.deleteCustomBriefCard(id) }
-            },
+            onAddCard = { title, lead, body -> scope.launch { dataStoreRepo.addCustomBriefCard(title, lead, body) } },
+            onDeleteCard = { id -> scope.launch { dataStoreRepo.deleteCustomBriefCard(id) } },
             onDismiss = { showCustomCardsDialog = false },
         )
     }
 
     // One UI 9 Update Dialog
     updateInfo?.let { info ->
-        Dialog(
-            onDismissRequest = {
-                if (downloadState != MainViewModel.DownloadState.DOWNLOADING) viewModel.clearUpdateDialog()
-            }
-        ) {
+        Dialog(onDismissRequest = { if (downloadState != MainViewModel.DownloadState.DOWNLOADING) viewModel.clearUpdateDialog() }) {
             Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(OneUiShapes.Panel)
-                    .background(OneUi.colors.surface)
-                    .padding(24.dp),
+                Modifier.fillMaxWidth().clip(OneUiShapes.Panel).background(OneUi.colors.surface).padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text("Update available", style = OneUi.type.sectionHeader, color = OneUi.colors.onSurface)
                 Text("NowBrief ${info.versionName} is ready to install.", style = OneUi.type.body, color = OneUi.colors.onSurfaceVariant)
-                if (info.releaseNotes.isNotBlank()) {
-                    Text(info.releaseNotes.take(360), style = OneUi.type.listSecondary, color = OneUi.colors.onSurfaceVariant)
-                }
+                if (info.releaseNotes.isNotBlank()) Text(info.releaseNotes.take(360), style = OneUi.type.listSecondary, color = OneUi.colors.onSurfaceVariant)
                 when (downloadState) {
                     MainViewModel.DownloadState.DOWNLOADING -> {
-                        LinearProgressIndicator(
-                            progress = { downloadProgress },
-                            modifier = Modifier.fillMaxWidth().clip(CircleShape),
-                            color = OneUi.colors.accent,
-                            trackColor = OneUi.colors.surfaceContainer,
-                        )
+                        LinearProgressIndicator(progress = { downloadProgress }, modifier = Modifier.fillMaxWidth().clip(CircleShape), color = OneUi.colors.accent, trackColor = OneUi.colors.surfaceContainer)
                         Text("Downloading ${(downloadProgress * 100).toInt()}%", style = OneUi.type.caption, color = OneUi.colors.onSurfaceVariant)
                     }
-                    MainViewModel.DownloadState.READY_TO_INSTALL -> {
-                        Text("Download complete. Tap Install to continue.", style = OneUi.type.listSecondary, color = OneUi.colors.positive)
-                    }
-                    MainViewModel.DownloadState.ERROR -> {
-                        Text("Download failed. Open GitHub to install manually.", style = OneUi.type.listSecondary, color = OneUi.colors.negative)
-                    }
+                    MainViewModel.DownloadState.READY_TO_INSTALL -> Text("Download complete. Tap Install to continue.", style = OneUi.type.listSecondary, color = OneUi.colors.positive)
+                    MainViewModel.DownloadState.ERROR -> Text("Download failed. Open GitHub to install manually.", style = OneUi.type.listSecondary, color = OneUi.colors.negative)
                     MainViewModel.DownloadState.IDLE -> Unit
                 }
-
                 Spacer(Modifier.height(4.dp))
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
                     if (downloadState != MainViewModel.DownloadState.DOWNLOADING) {
                         OneUiTextButton("Skip") { viewModel.skipUpdate(info.versionName) }
                         Spacer(Modifier.width(8.dp))
                     }
                     when (downloadState) {
-                        MainViewModel.DownloadState.IDLE -> {
-                            OneUiCapsuleButton("Download", emphasized = true) { viewModel.downloadAndInstallUpdate() }
-                        }
-                        MainViewModel.DownloadState.READY_TO_INSTALL -> {
-                            OneUiCapsuleButton("Install", emphasized = true) { viewModel.installDownloadedApk() }
-                        }
-                        MainViewModel.DownloadState.ERROR -> {
-                            OneUiCapsuleButton("Open GitHub", emphasized = true) {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, info.htmlUrl.toUri()))
-                            }
-                        }
-                        MainViewModel.DownloadState.DOWNLOADING -> {
-                            OneUiCapsuleButton("Downloading…", enabled = false) {}
-                        }
+                        MainViewModel.DownloadState.IDLE -> OneUiCapsuleButton("Download", emphasized = true) { viewModel.downloadAndInstallUpdate() }
+                        MainViewModel.DownloadState.READY_TO_INSTALL -> OneUiCapsuleButton("Install", emphasized = true) { viewModel.installDownloadedApk() }
+                        MainViewModel.DownloadState.ERROR -> OneUiCapsuleButton("Open GitHub", emphasized = true) { context.startActivity(Intent(Intent.ACTION_VIEW, info.htmlUrl.toUri())) }
+                        MainViewModel.DownloadState.DOWNLOADING -> OneUiCapsuleButton("Downloading…", enabled = false) {}
                     }
                 }
             }

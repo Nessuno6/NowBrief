@@ -233,7 +233,7 @@ class NowBriefRepository(
                 Quad(w, newsJob.await(), siJob.await(), aiStatusJob.await())
             }
 
-            val telemetry = telemetryCollector.collect(siSnap, weather)
+            val telemetry = telemetryCollector.collect(siSnap, weather, triggerBesRefresh = true)
             val (summary, engineLabel) = generateOnDeviceBrief(weather, news, siSnap)
             val focus = generateDailyFocus(weather, siSnap)
 
@@ -586,6 +586,7 @@ JSON keys: quote, musicTitle, musicArtist, musicMoodTags (array of 2 words), mus
                 "latitude=$lat&longitude=$lon" +
                 "&current=temperature_2m,relative_humidity_2m,apparent_temperature," +
                 "weather_code,wind_speed_10m,precipitation_probability,uv_index,visibility" +
+                "&hourly=temperature_2m,weather_code" +
                 "&daily=sunrise,sunset,temperature_2m_max,temperature_2m_min,weather_code" +
                 "&timezone=auto&past_days=1&forecast_days=2"
             val json = JSONObject(httpGet(url))
@@ -593,6 +594,38 @@ JSON keys: quote, musicTitle, musicArtist, musicMoodTags (array of 2 words), mus
             val daily = json.getJSONObject("daily")
             val weatherCode = current.getInt("weather_code")
             val (condition, icon) = wmoToCondition(weatherCode)
+
+            // Parse next 6 hourly forecast slots for the Samsung Now Brief hourly strip
+            val hourlySlots = mutableListOf<HourlyWeatherSlot>()
+            val hourlyObj = json.optJSONObject("hourly")
+            val hTimes = hourlyObj?.optJSONArray("time")
+            val hTemps = hourlyObj?.optJSONArray("temperature_2m")
+            val hCodes = hourlyObj?.optJSONArray("weather_code")
+            if (hTimes != null && hTemps != null && hCodes != null) {
+                val nowPrefix = SimpleDateFormat("yyyy-MM-dd'T'HH", Locale.US).format(Date())
+                var startIdx = 0
+                for (i in 0 until hTimes.length()) {
+                    if (hTimes.optString(i, "").startsWith(nowPrefix)) {
+                        startIdx = i
+                        break
+                    }
+                }
+                for (offset in 0 until 6) {
+                    val idx = startIdx + offset
+                    if (idx >= hTimes.length()) break
+                    val rawT = hTimes.optString(idx, "")
+                    val hhmm = rawT.substringAfter('T', "").take(5)
+                    if (hhmm.isNotBlank()) {
+                        hourlySlots.add(
+                            HourlyWeatherSlot(
+                                hourLabel = hhmm,
+                                tempC = hTemps.optDouble(idx, current.getDouble("temperature_2m")).toInt(),
+                                condition = wmoToCondition(hCodes.optInt(idx, weatherCode)).first,
+                            )
+                        )
+                    }
+                }
+            }
 
             // With past_days=1 & forecast_days=2: index 0 = yesterday, index 1 = today, index 2 = tomorrow
             val maxArr = daily.optJSONArray("temperature_2m_max")
@@ -657,6 +690,7 @@ JSON keys: quote, musicTitle, musicArtist, musicMoodTags (array of 2 words), mus
                 airQualityIndex = aqiValue,
                 airQualityLabel = aqiLabel,
                 airQualityEmoji = aqiEmoji,
+                hourlyForecast = hourlySlots,
             )
         } catch (e: Exception) {
             Log.e(TAG, "fetchWeather error", e)

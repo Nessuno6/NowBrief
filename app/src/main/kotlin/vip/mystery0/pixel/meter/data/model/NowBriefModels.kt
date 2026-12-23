@@ -24,7 +24,8 @@ data class WeatherData(
     val sunset: String = "6:00 PM",
     val airQualityIndex: Int = 0,
     val airQualityLabel: String = "",
-    val airQualityEmoji: String = "🟢"
+    val airQualityEmoji: String = "🟢",
+    val hourlyForecast: List<HourlyWeatherSlot> = emptyList(),
 )
 
 data class NewsArticle(

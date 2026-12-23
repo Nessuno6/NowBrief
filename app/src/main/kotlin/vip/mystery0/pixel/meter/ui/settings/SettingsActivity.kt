@@ -42,6 +42,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.kakao.taxi.BuildConfig
 import com.kakao.taxi.R
 import com.kakao.taxi.ai.AiCoreAvailability
+import com.kakao.taxi.bes.BesBatteryClient
+import com.kakao.taxi.data.model.BesConnectionStatus
 import com.kakao.taxi.data.model.BriefCategory
 import com.kakao.taxi.data.model.SiConnectionStatus
 import com.kakao.taxi.ui.CustomCardsManagerDialog
@@ -104,6 +106,8 @@ private fun OneUiSettingsScreen(
 
     val aiCoreStatus by viewModel.aiCoreStatus.collectAsState()
     val siSnapshot by viewModel.siSnapshot.collectAsState()
+    val besSnapshot by viewModel.besSnapshot.collectAsState()
+    val isBesConsentGranted by viewModel.isBesConsentGranted.collectAsState(initial = false)
     val updateStatus by viewModel.manualUpdateStatus.collectAsState()
     val isBetaMode by viewModel.isBetaModeEnabled.collectAsState(initial = false)
     val isLiveUpdate by viewModel.isLiveUpdateEnabled.collectAsState(initial = true)
@@ -127,6 +131,10 @@ private fun OneUiSettingsScreen(
     val siPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { viewModel.refreshIntelligence() }
+
+    val besPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { viewModel.setBesBatteryConsent(true) }
 
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
@@ -222,7 +230,6 @@ private fun OneUiSettingsScreen(
                     summary = "Supplies private calendar events, notifications, and local LLM fallback",
                     leadingIcon = painterResource(R.drawable.oui_ic_summarize_notification),
                     leadingCircleColor = Color(0xFF6B5CE7),
-                    showDivider = false,
                     onClick = {
                         when (siSnapshot.status) {
                             SiConnectionStatus.PERMISSION_REQUIRED ->
@@ -231,6 +238,47 @@ private fun OneUiSettingsScreen(
                                 viewModel.openSystemIntelligenceApp()
                             SiConnectionStatus.NOT_INSTALLED ->
                                 viewModel.refreshIntelligence()
+                        }
+                    },
+                )
+                val besValue = when (besSnapshot.status) {
+                    BesConnectionStatus.CONNECTED -> "Connected · ${besSnapshot.devices.size} paired device(s)"
+                    BesConnectionStatus.PERMISSION_REQUIRED -> "Tap to grant BES battery access"
+                    BesConnectionStatus.SETUP_REQUIRED_IN_BES -> "Pair devices in Better Ecosystem Services"
+                    BesConnectionStatus.PAUSED -> "Paused in BES"
+                    BesConnectionStatus.NOT_INSTALLED -> "Better Ecosystem Services not installed"
+                }
+                OneUiListRow(
+                    title = "BES paired device batteries",
+                    value = besValue,
+                    summary = "Reads battery & charging state of your other paired devices via BES",
+                    leadingIcon = painterResource(R.drawable.oui_ic_category_connected_devices),
+                    tintLeadingIcon = false,
+                    showDivider = false,
+                    trailing = {
+                        OneUiSwitch(
+                            checked = isBesConsentGranted,
+                            onCheckedChange = { enable ->
+                                if (enable && viewModel.requiresBesRuntimePermission()) {
+                                    besPermissionLauncher.launch(BesBatteryClient.PERMISSION_BES_DEVICES)
+                                } else {
+                                    viewModel.setBesBatteryConsent(enable)
+                                }
+                            },
+                        )
+                    },
+                    onClick = {
+                        when (besSnapshot.status) {
+                            BesConnectionStatus.PERMISSION_REQUIRED -> {
+                                if (viewModel.requiresBesRuntimePermission()) {
+                                    besPermissionLauncher.launch(BesBatteryClient.PERMISSION_BES_DEVICES)
+                                } else {
+                                    viewModel.setBesBatteryConsent(true)
+                                }
+                            }
+                            BesConnectionStatus.SETUP_REQUIRED_IN_BES, BesConnectionStatus.PAUSED, BesConnectionStatus.CONNECTED ->
+                                viewModel.openBesApp()
+                            BesConnectionStatus.NOT_INSTALLED -> viewModel.refreshIntelligence()
                         }
                     },
                 )
