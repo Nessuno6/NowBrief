@@ -30,8 +30,9 @@ fun OneUiBriefAtmosphere(
         }
     } else {
         when {
-            hour in 5..11 -> QuadColor(Color(0xFFDDF1EE), Color(0xFFC6DCFA), Color(0xFFECE0EB), Color(0xFFF3E2E4))
-            hour in 12..17 -> QuadColor(Color(0xFFD9EFF5), Color(0xFFC7DEFA), Color(0xFFE7E2F4), Color(0xFFDFEEEC))
+            // Exact Samsung Now Brief pastel glow: soft mint-green + airy sky blue + pale warm yellow
+            hour in 5..11 -> QuadColor(Color(0xFFD5F2E6), Color(0xFFC8E2FA), Color(0xFFF3F2D4), Color(0xFFDCF2E8))
+            hour in 12..17 -> QuadColor(Color(0xFFD2EFE6), Color(0xFFC8E3F9), Color(0xFFF1F1D6), Color(0xFFD7F0E3))
             else -> QuadColor(Color(0xFFE5DFF2), Color(0xFFCCD8F6), Color(0xFFF0E1E5), Color(0xFFE4E6F5))
         }
     }

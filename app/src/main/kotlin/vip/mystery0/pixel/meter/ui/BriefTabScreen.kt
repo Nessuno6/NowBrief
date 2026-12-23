@@ -108,10 +108,10 @@ data class BriefCardActions(
 )
 
 fun briefHeadlineForHour(hour: Int): String = when (BriefMoment.fromHour(hour)) {
-    BriefMoment.MORNING -> "Morning brief"
-    BriefMoment.AFTERNOON -> "Afternoon brief"
-    BriefMoment.EVENING -> "Evening brief"
-    BriefMoment.NIGHT -> "Night brief"
+    BriefMoment.MORNING -> "Good morning"
+    BriefMoment.AFTERNOON -> "Good afternoon"
+    BriefMoment.EVENING -> "Good evening"
+    BriefMoment.NIGHT -> "Good night"
 }
 
 /**
@@ -963,13 +963,17 @@ private fun EnergyScoreBriefCard(
                 }
                 Canvas(Modifier.size(64.dp)) {
                     drawCircle(
-                        Brush.radialGradient(listOf(Color(0xFF4ADE80), Color(0xFF22C55E).copy(alpha = 0.55f), Color.Transparent), Offset(size.width * 0.42f, size.height * 0.55f), size.width * 0.48f),
-                        size.width * 0.48f, Offset(size.width * 0.42f, size.height * 0.55f),
+                        Brush.radialGradient(listOf(Color(0xFF4ADE80), Color(0xFF22C55E).copy(alpha = 0.72f), Color.Transparent), Offset(size.width * 0.42f, size.height * 0.54f), size.width * 0.46f),
+                        size.width * 0.46f, Offset(size.width * 0.42f, size.height * 0.54f),
                     )
                     drawCircle(
-                        Brush.radialGradient(listOf(Color(0xFF34D399), Color(0xFF10B981).copy(alpha = 0.45f), Color.Transparent), Offset(size.width * 0.64f, size.height * 0.46f), size.width * 0.42f),
-                        size.width * 0.42f, Offset(size.width * 0.64f, size.height * 0.46f),
+                        Brush.radialGradient(listOf(Color(0xFF34D399), Color(0xFF10B981).copy(alpha = 0.65f), Color.Transparent), Offset(size.width * 0.62f, size.height * 0.48f), size.width * 0.42f),
+                        size.width * 0.42f, Offset(size.width * 0.62f, size.height * 0.48f),
                     )
+                    // Friendly Samsung Energy mascot eyes
+                    val eyeColor = OneUiGray.G95
+                    drawCircle(eyeColor, radius = 2.4.dp.toPx(), center = Offset(size.width * 0.42f, size.height * 0.46f))
+                    drawCircle(eyeColor, radius = 2.4.dp.toPx(), center = Offset(size.width * 0.58f, size.height * 0.46f))
                 }
             }
         }

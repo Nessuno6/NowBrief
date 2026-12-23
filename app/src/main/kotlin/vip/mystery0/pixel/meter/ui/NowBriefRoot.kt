@@ -17,12 +17,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -55,6 +52,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -72,6 +70,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -96,15 +95,23 @@ import com.kakao.taxi.data.model.BriefCategory
 import com.kakao.taxi.data.repository.DataStoreRepository
 import com.kakao.taxi.data.repository.HealthConnectRepository
 import com.kakao.taxi.data.repository.NowBriefRepository
+import com.kakao.taxi.oneui.NowBriefSparkleGlyph
+import com.kakao.taxi.oneui.NowBriefStaggeredItem
+import com.kakao.taxi.oneui.NowBriefSweepingGreeting
 import com.kakao.taxi.oneui.OneUi
 import com.kakao.taxi.oneui.OneUiAction
 import com.kakao.taxi.oneui.OneUiBriefAtmosphere
 import com.kakao.taxi.oneui.OneUiCapsuleButton
+import com.kakao.taxi.oneui.OneUiDotSpinner
+import com.kakao.taxi.oneui.OneUiEasing
 import com.kakao.taxi.oneui.OneUiGray
 import com.kakao.taxi.oneui.OneUiHeroScaffold
+import com.kakao.taxi.oneui.OneUiPullToRefreshIndicator
 import com.kakao.taxi.oneui.OneUiShapes
 import com.kakao.taxi.oneui.OneUiTextButton
 import com.kakao.taxi.oneui.RecoilKind
+import com.kakao.taxi.oneui.oneUiPopupEnter
+import com.kakao.taxi.oneui.oneUiPopupExit
 import com.kakao.taxi.oneui.recoilClickable
 import com.kakao.taxi.service.NowBriefService
 import com.kakao.taxi.si.SystemIntelligenceClient
@@ -373,17 +380,12 @@ fun NowBriefRoot(
 
                     AnimatedVisibility(
                         visible = visible,
-                        enter = fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) +
-                            scaleIn(
-                                initialScale = 0.88f,
-                                transformOrigin = TransformOrigin(0.95f, 0f),
-                                animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
-                            ),
-                        exit = fadeOut() + scaleOut(targetScale = 0.9f, transformOrigin = TransformOrigin(0.95f, 0f)),
+                        enter = oneUiPopupEnter(TransformOrigin(0.95f, 0f)),
+                        exit = oneUiPopupExit(TransformOrigin(0.95f, 0f)),
                     ) {
                         Column(
                             modifier = Modifier
-                                .width(236.dp)
+                                .width(220.dp)
                                 .shadow(
                                     elevation = 8.dp,
                                     shape = OneUiShapes.Card,
@@ -396,30 +398,25 @@ fun NowBriefRoot(
                                 .padding(vertical = 8.dp),
                         ) {
                             OneUiPopupMenuRow(
-                                iconRes = R.drawable.oui_ic_category_mode,
                                 title = "Content to include",
                                 onClick = { showCornerMenu = false; activePage = PAGE_CONTENT_TO_INCLUDE },
                             )
                             OneUiPopupMenuRow(
-                                iconRes = R.drawable.nb_ic_refresh,
                                 title = "Refresh now",
                                 onClick = { showCornerMenu = false; cardActions.onRefresh() },
                             )
                             OneUiPopupMenuRow(
-                                iconRes = R.drawable.oui_ic_notifications_sound,
                                 title = if (isNowBarRunning) "Now Bar pill · On" else "Now Bar pill · Off",
                                 accentText = isNowBarRunning,
                                 onClick = { showCornerMenu = false; toggleNowBar(!isNowBarRunning) },
                             )
                             if (dismissedToday.isNotEmpty()) {
                                 OneUiPopupMenuRow(
-                                    iconRes = R.drawable.oui_ic_category_display,
                                     title = "Restore hidden cards",
                                     onClick = { showCornerMenu = false; scope.launch { dataStoreRepo.clearDismissedBriefCardsToday() } },
                                 )
                             }
                             OneUiPopupMenuRow(
-                                iconRes = R.drawable.oui_tw_ic_ab_setting_mtrl,
                                 title = "Settings",
                                 showDivider = false,
                                 onClick = { showCornerMenu = false; openSettings() },
@@ -445,13 +442,38 @@ fun NowBriefRoot(
             )
         }
 
+        val openScale = remember { Animatable(0.93f) }
+        val openAlpha = remember { Animatable(0f) }
+        LaunchedEffect(Unit) {
+            launch { openScale.animateTo(1f, tween(durationMillis = 400, easing = OneUiEasing.Default)) }
+            launch { openAlpha.animateTo(1f, tween(durationMillis = 200, easing = LinearEasing)) }
+        }
+
         val mainBriefContent: @Composable () -> Unit = {
-            OneUiBriefAtmosphere {
+            OneUiBriefAtmosphere(
+                modifier = Modifier.graphicsLayer {
+                    scaleX = openScale.value
+                    scaleY = openScale.value
+                    alpha = openAlpha.value
+                    transformOrigin = TransformOrigin(0.85f, 0.45f)
+                }
+            ) {
                 if (activePage == PAGE_BRIEF) {
                     val navBottom = if (isTablet) 0.dp else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                    val pullState = rememberPullToRefreshState()
                     PullToRefreshBox(
                         isRefreshing = liveState.isLoading,
                         onRefresh = cardActions.onRefresh,
+                        state = pullState,
+                        indicator = {
+                            OneUiPullToRefreshIndicator(
+                                state = pullState,
+                                isRefreshing = liveState.isLoading,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .then(if (!isTablet) Modifier.statusBarsPadding() else Modifier),
+                            )
+                        },
                         modifier = Modifier.fillMaxSize(),
                     ) {
                         LazyColumn(
@@ -464,22 +486,23 @@ fun NowBriefRoot(
                                 bottom = navBottom + 36.dp,
                             ),
                         ) {
-                            // Clean seamless top header — ZERO gray veil bar, ZERO bulky 3-icon toolbar
+                            // Exact Samsung Now Brief entrance header: twin Galaxy AI sparkles + sweeping gradient greeting
                             item(key = "nb-editorial-header") {
                                 Box(
                                     Modifier
                                         .fillMaxWidth()
                                         .then(if (!isTablet) Modifier.statusBarsPadding() else Modifier)
-                                        .padding(top = if (isTablet) 4.dp else 36.dp, bottom = 6.dp),
+                                        .padding(top = if (isTablet) 4.dp else 30.dp, bottom = 6.dp),
                                 ) {
                                     Column(
                                         Modifier.padding(start = 6.dp, end = 48.dp),
                                         verticalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        Text(
+                                        NowBriefSparkleGlyph(isAnimating = liveState.isLoading)
+                                        NowBriefSweepingGreeting(
                                             text = heroTitle,
-                                            style = OneUi.type.hero.copy(fontSize = if (isTablet) 30.sp else 34.sp, lineHeight = 38.sp, fontWeight = FontWeight.Bold),
-                                            color = OneUi.colors.onSurface,
+                                            isLoading = liveState.isLoading,
+                                            fontSize = if (isTablet) 30.sp else 34.sp,
                                         )
                                         Text(
                                             text = heroSubtitle,
@@ -487,7 +510,7 @@ fun NowBriefRoot(
                                             color = OneUi.colors.onSurface.copy(alpha = 0.84f),
                                         )
                                     }
-                                    Box(Modifier.align(Alignment.TopEnd)) {
+                                    Box(Modifier.align(Alignment.TopEnd).padding(top = 24.dp)) {
                                         cornerMenuButton()
                                     }
                                 }
@@ -495,15 +518,15 @@ fun NowBriefRoot(
 
                             if (liveState.isLoading && liveState.lastUpdated == 0L) {
                                 item(key = "nb-initial-load") {
-                                    Spacer(Modifier.height(16.dp))
-                                    LinearProgressIndicator(
-                                        modifier = Modifier.fillMaxWidth().clip(CircleShape),
-                                        color = OneUi.colors.accent,
-                                        trackColor = OneUi.colors.surfaceContainer,
-                                    )
+                                    Box(
+                                        Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        OneUiDotSpinner(size = 34.dp, spinning = true)
+                                    }
                                 }
                             } else if (isTablet && relevantCards.size >= 2) {
-                                // Height-balanced 2-column greedy masonry so left & right columns never leave empty voids
+                                // Height-balanced 2-column greedy masonry with One UI staggered reveal
                                 val (leftCol, rightCol) = balanceTabletColumns(relevantCards)
                                 item(key = "nb-tablet-masonry") {
                                     Row(
@@ -512,21 +535,27 @@ fun NowBriefRoot(
                                         verticalAlignment = Alignment.Top,
                                     ) {
                                         Column(Modifier.weight(1f)) {
-                                            leftCol.forEach { card ->
-                                                RelevantBriefBlock(card, liveState, waterCups, isTablet = true, actions = cardActions)
+                                            leftCol.forEachIndexed { idx, card ->
+                                                NowBriefStaggeredItem(index = idx * 2) {
+                                                    RelevantBriefBlock(card, liveState, waterCups, isTablet = true, actions = cardActions)
+                                                }
                                             }
                                         }
                                         Column(Modifier.weight(1f)) {
-                                            rightCol.forEach { card ->
-                                                RelevantBriefBlock(card, liveState, waterCups, isTablet = true, actions = cardActions)
+                                            rightCol.forEachIndexed { idx, card ->
+                                                NowBriefStaggeredItem(index = idx * 2 + 1) {
+                                                    RelevantBriefBlock(card, liveState, waterCups, isTablet = true, actions = cardActions)
+                                                }
                                             }
                                         }
                                     }
                                 }
                             } else {
-                                // Phone single-column feed (or single-card tablet sheet centered cleanly)
+                                // Phone single-column feed with One UI staggered upward reveal
                                 items(relevantCards.size, key = { relevantCards[it].stableKey }) { idx ->
-                                    RelevantBriefBlock(relevantCards[idx], liveState, waterCups, isTablet = isTablet, actions = cardActions)
+                                    NowBriefStaggeredItem(index = idx) {
+                                        RelevantBriefBlock(relevantCards[idx], liveState, waterCups, isTablet = isTablet, actions = cardActions)
+                                    }
                                 }
                             }
 
@@ -699,7 +728,6 @@ fun NowBriefRoot(
 
 @Composable
 private fun OneUiPopupMenuRow(
-    iconRes: Int,
     title: String,
     accentText: Boolean = false,
     showDivider: Boolean = true,
@@ -713,26 +741,19 @@ private fun OneUiPopupMenuRow(
                 .padding(horizontal = 8.dp)
                 .clip(OneUiShapes.TileSmall)
                 .recoilClickable(RecoilKind.List, OneUiShapes.TileSmall, onClick = onClick)
-                .padding(horizontal = 12.dp, vertical = 13.dp),
+                .padding(horizontal = 14.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Icon(
-                painter = painterResource(iconRes),
-                contentDescription = null,
-                tint = if (accentText) c.accent else c.onSurfaceVariant,
-                modifier = Modifier.size(19.dp),
-            )
             Text(
                 text = title,
-                style = OneUi.type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+                style = OneUi.type.body.copy(fontSize = 15.5.sp, fontWeight = FontWeight.Medium),
                 color = if (accentText) c.accent else c.onSurface,
                 maxLines = 1,
             )
         }
         if (showDivider) {
             HorizontalDivider(
-                modifier = Modifier.padding(start = 50.dp, end = 18.dp),
+                modifier = Modifier.padding(horizontal = 20.dp),
                 thickness = 0.5.dp,
                 color = c.divider,
             )
