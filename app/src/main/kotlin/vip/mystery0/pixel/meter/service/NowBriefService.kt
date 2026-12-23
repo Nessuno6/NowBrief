@@ -150,6 +150,10 @@ class NowBriefService : Service() {
                 val summary = state.summary
                 val pool    = mutableListOf<String>()
 
+                if (summary.personalSummary.isNotBlank()) pool.add("\u2728 ${summary.personalSummary}")
+                state.siSnapshot.calendarEvents.firstOrNull()?.let { ev ->
+                    pool.add("\uD83D\uDCC5 ${ev.title.take(65)}")
+                }
                 if (summary.weatherSummary.isNotBlank()) pool.add(summary.weatherSummary)
                 if (summary.daySummary.isNotBlank())     pool.add(summary.daySummary)
                 summary.tips.filter { it.isNotBlank() }.forEach { pool.add("\uD83D\uDCA1 $it") }

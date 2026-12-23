@@ -43,8 +43,10 @@ import androidx.compose.ui.text.style.*
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
 import androidx.core.content.ContextCompat
+import com.kakao.taxi.ai.AiCoreAvailability
 import com.kakao.taxi.data.model.*
 import com.kakao.taxi.data.repository.NowBriefRepository
+import com.kakao.taxi.si.SystemIntelligenceClient
 import com.kakao.taxi.ui.theme.PixelPulseTheme
 import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -97,6 +99,7 @@ private fun getTimeOfDay(): TimeOfDay {
 class NowBriefActivity : ComponentActivity() {
     private val briefRepository: NowBriefRepository by inject()
     private val networkRepository: com.kakao.taxi.data.repository.NetworkRepository by inject()
+    private val siClient: SystemIntelligenceClient by inject()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -106,7 +109,7 @@ class NowBriefActivity : ComponentActivity() {
             val isOled by networkRepository.isOledThemeEnabled.collectAsState()
             val isNeo  by networkRepository.isNeoThemeEnabled.collectAsState()
             PixelPulseTheme(darkTheme = isDark, isOledTheme = isOled, isNeoTheme = isNeo) {
-                NowBriefScreen(briefRepository, networkRepository)
+                NowBriefScreen(briefRepository, networkRepository, siClient)
             }
         }
     }
@@ -230,8 +233,13 @@ fun LiquidGlassPill(
 // ─── MAIN SCREEN ──────────────────────────────────────────────────────
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun NowBriefScreen(repo: NowBriefRepository, networkRepo: com.kakao.taxi.data.repository.NetworkRepository) {
+fun NowBriefScreen(
+    repo: NowBriefRepository,
+    networkRepo: com.kakao.taxi.data.repository.NetworkRepository,
+    siClient: SystemIntelligenceClient,
+) {
     val state   by repo.briefState.collectAsState()
+    val aiCoreLiveStatus by repo.aiCoreStatus.collectAsState()
     val scope   = rememberCoroutineScope()
     val pager   = rememberPagerState(pageCount = { 4 })
     val context = LocalContext.current
@@ -239,6 +247,30 @@ fun NowBriefScreen(repo: NowBriefRepository, networkRepo: com.kakao.taxi.data.re
     val isNeo        by networkRepo.isNeoThemeEnabled.collectAsState()
     var articleUrl   by remember { mutableStateOf<String?>(null) }
     var articleTitle by remember { mutableStateOf("") }
+
+    val siPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            scope.launch { repo.refreshAll() }
+        } else {
+            scope.launch { repo.refreshSystemIntelligenceOnly() }
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                scope.launch {
+                    repo.refreshAiCoreStatus()
+                    repo.refreshSystemIntelligenceOnly()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val locationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -352,7 +384,15 @@ fun NowBriefScreen(repo: NowBriefRepository, networkRepo: com.kakao.taxi.data.re
                     Modifier.fillMaxSize().navigationBarsPadding().padding(bottom = 80.dp)
                 ) { page ->
                     when (page) {
-                        0 -> SummaryTab(state) { scope.launch { repo.refreshAll() } }
+                        0 -> SummaryTab(
+                            state = state.copy(aiCoreStatus = aiCoreLiveStatus),
+                            onRefresh = { scope.launch { repo.refreshAll() } },
+                            onDownloadAiCore = { scope.launch { repo.downloadAiCoreModel() } },
+                            onRequestSiPermission = {
+                                siPermissionLauncher.launch(SystemIntelligenceClient.PERMISSION_ACCESS_INDEXED_FILES)
+                            },
+                            onOpenSystemIntelligence = { siClient.openSystemIntelligenceApp() },
+                        )
                         1 -> WeatherTab(state.weather, state.isLoading)
                         2 -> NewsTab(state.news, state.isLoading, isNeo,
                             onRefresh = { scope.launch { repo.refreshAll() } },
@@ -760,20 +800,68 @@ fun TabPills(tabs: List<String>, selected: Int, isNeo: Boolean, onSelect: (Int) 
 
 // ─── TAB 1: SUMMARY ───────────────────────────────────────────────────
 @Composable
-fun SummaryTab(state: BriefState, onRefresh: () -> Unit) {
-    if (state.isLoading && state.lastUpdated == 0L) { WarmLoadingScreen("Crafting your brief..."); return }
+fun SummaryTab(
+    state: BriefState,
+    onRefresh: () -> Unit,
+    onDownloadAiCore: () -> Unit = {},
+    onRequestSiPermission: () -> Unit = {},
+    onOpenSystemIntelligence: () -> Unit = {},
+) {
+    if (state.isLoading && state.lastUpdated == 0L) { WarmLoadingScreen("Crafting your on-device brief..."); return }
     AuroraBackground(Modifier.fillMaxSize()) {
     LazyColumn(Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
 
         item {
-            Text(state.summary.greeting.ifBlank { "Hello" }, fontSize = 36.sp,
-                fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary,
-                lineHeight = 42.sp, modifier = Modifier.padding(bottom = 2.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(state.summary.greeting.ifBlank { "Hello" }, fontSize = 36.sp,
+                    fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary,
+                    lineHeight = 42.sp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            "\u2726 ${state.aiEngineLabel} · On-Device",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    if (state.aiCoreStatus.availability == AiCoreAvailability.DOWNLOADABLE) {
+                        TextButton(
+                            onClick = onDownloadAiCore,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                        ) {
+                            Text("Download Gemini Nano", fontSize = 11.sp)
+                        }
+                    } else if (state.aiCoreStatus.isDownloading) {
+                        Text(
+                            state.aiCoreStatus.label,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
         }
         if (state.summary.daySummary.isNotBlank())
             item { AISummaryCard("YOUR DAY AT A GLANCE", "\uD83C\uDF05", state.summary.daySummary, MaterialTheme.colorScheme.primary) }
+        item {
+            SystemIntelligenceBriefCard(
+                snapshot = state.siSnapshot,
+                personalSummary = state.summary.personalSummary,
+                onRequestPermission = onRequestSiPermission,
+                onOpenSystemIntelligence = onOpenSystemIntelligence,
+            )
+        }
         if (state.weather.cityName != "Unknown" && state.weather.temperature != 0.0)
             item { SummaryWeatherInsightCard(state.weather) }
         if (state.summary.newsSummary.isNotBlank())
@@ -834,6 +922,182 @@ fun AISummaryCard(label: String, icon: String, text: String, accentColor: Color)
                 Text(label, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = accentColor, letterSpacing = 1.sp)
             }
             Text(text, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface, lineHeight = 22.sp)
+        }
+    }
+}
+
+@Composable
+fun SystemIntelligenceBriefCard(
+    snapshot: SystemIntelligenceSnapshot,
+    personalSummary: String,
+    onRequestPermission: () -> Unit,
+    onOpenSystemIntelligence: () -> Unit,
+) {
+    val accent = Color(0xFF7C4DFF)
+    LiquidGlassCard(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("\uD83E\uDDE0", fontSize = 16.sp)
+                    Text(
+                        "SYSTEM INTELLIGENCE",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = accent,
+                        letterSpacing = 1.sp,
+                    )
+                }
+                val badge = when (snapshot.status) {
+                    SiConnectionStatus.CONNECTED -> "${snapshot.stats?.totalItems ?: 0} indexed"
+                    SiConnectionStatus.PERMISSION_REQUIRED -> "Grant access"
+                    SiConnectionStatus.LOCKED_IN_SI -> "Approve in SI"
+                    SiConnectionStatus.NOT_INSTALLED -> "Not installed"
+                }
+                Text(
+                    badge,
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            when (snapshot.status) {
+                SiConnectionStatus.CONNECTED -> {
+                    if (personalSummary.isNotBlank()) {
+                        Text(
+                            personalSummary,
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            lineHeight = 21.sp,
+                        )
+                    }
+                    if (snapshot.calendarEvents.isNotEmpty()) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                        Text(
+                            "UPCOMING SCHEDULE",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            letterSpacing = 0.8.sp,
+                        )
+                        snapshot.calendarEvents.take(3).forEach { ev ->
+                            val timeStr = if (ev.timestampMs > 0L) {
+                                SimpleDateFormat("EEE h:mm a", Locale.getDefault()).format(Date(ev.timestampMs))
+                            } else ""
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("\uD83D\uDCC5", fontSize = 13.sp)
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        ev.title,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val sub = listOf(timeStr, ev.subtitle).filter { it.isNotBlank() }.joinToString(" · ")
+                                    if (sub.isNotBlank()) {
+                                        Text(
+                                            sub,
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (snapshot.recentNotifications.isNotEmpty()) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                        Text(
+                            "RECENT NOTIFICATIONS",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            letterSpacing = 0.8.sp,
+                        )
+                        snapshot.recentNotifications.take(3).forEach { n ->
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Text("\uD83D\uDD14", fontSize = 13.sp)
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        n.title,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val detail = n.shortDescription.ifBlank { n.subtitle }
+                                    if (detail.isNotBlank()) {
+                                        Text(
+                                            detail,
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (!snapshot.hasPersonalContext && personalSummary.isBlank()) {
+                        Text(
+                            "Connected to System Intelligence. Calendar events, notifications, and recent files indexed on-device will appear here automatically.",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            lineHeight = 19.sp,
+                        )
+                    }
+                }
+                SiConnectionStatus.PERMISSION_REQUIRED -> {
+                    Text(
+                        "Connect to System Intelligence so AICore can include your on-device calendar events and notifications in your daily brief.",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        lineHeight = 19.sp,
+                    )
+                    Button(onClick = onRequestPermission, modifier = Modifier.fillMaxWidth()) {
+                        Text("Grant System Intelligence Access")
+                    }
+                }
+                SiConnectionStatus.LOCKED_IN_SI -> {
+                    Text(
+                        "System Intelligence's Zero-Trust Privacy lock is active. Open System Intelligence → Privacy to approve NowBrief.",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        lineHeight = 19.sp,
+                    )
+                    FilledTonalButton(onClick = onOpenSystemIntelligence, modifier = Modifier.fillMaxWidth()) {
+                        Text("Open System Intelligence")
+                    }
+                }
+                SiConnectionStatus.NOT_INSTALLED -> {
+                    Text(
+                        "Install your System Intelligence app to enrich NowBrief with private on-device calendar, notification, and file context.",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        lineHeight = 19.sp,
+                    )
+                }
+            }
         }
     }
 }

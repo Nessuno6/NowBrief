@@ -2,9 +2,10 @@
 <network-security-config>
     <domain-config cleartextTrafficPermitted="false">
         <domain includeSubdomains="true">api.open-meteo.com</domain>
-        <domain includeSubdomains="true">generativelanguage.googleapis.com</domain>
-        <domain includeSubdomains="true">newsdata.io</domain>
+        <domain includeSubdomains="true">air-quality-api.open-meteo.com</domain>
         <domain includeSubdomains="true">nominatim.openstreetmap.org</domain>
+        <domain includeSubdomains="true">api.github.com</domain>
+        <domain includeSubdomains="true">github.com</domain>
     </domain-config>
     <base-config cleartextTrafficPermitted="false" />
 </network-security-config>

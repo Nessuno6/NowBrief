@@ -33,9 +33,12 @@ import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.kakao.taxi.ai.AiCoreAvailability
+import com.kakao.taxi.data.model.SiConnectionStatus
 import com.kakao.taxi.data.repository.NetworkRepository
 import com.kakao.taxi.data.source.NetSpeedData
 import com.kakao.taxi.service.NowBriefService
+import com.kakao.taxi.si.SystemIntelligenceClient
 import com.kakao.taxi.ui.MainViewModel
 import com.kakao.taxi.ui.settings.SettingsActivity
 import com.kakao.taxi.ui.theme.PixelPulseTheme
@@ -71,6 +74,12 @@ class MainActivity : ComponentActivity() {
         val updateInfo by viewModel.updateAvailable.collectAsState()
         val skippedVersion by viewModel.skippedUpdateVersion.collectAsState(initial = "")
         val isBetaMode by viewModel.isBetaModeEnabled.collectAsState(initial = false)
+        val aiCoreStatus by viewModel.aiCoreStatus.collectAsState()
+        val siSnapshot by viewModel.siSnapshot.collectAsState()
+
+        val siPermissionLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { viewModel.refreshIntelligenceStatus() }
 
         var isBriefRunning by remember {
             mutableStateOf(isServiceRunning(context, NowBriefService::class.java))
@@ -81,6 +90,7 @@ class MainActivity : ComponentActivity() {
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
                     isBriefRunning = isServiceRunning(context, NowBriefService::class.java)
+                    viewModel.refreshIntelligenceStatus()
                 }
             }
             lifecycleOwner.lifecycle.addObserver(observer)
@@ -123,6 +133,13 @@ class MainActivity : ComponentActivity() {
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Version ${updateInfo!!.versionName} is ready to install.")
+                        if (updateInfo!!.releaseNotes.isNotBlank()) {
+                            Text(
+                                updateInfo!!.releaseNotes.take(320),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         when (downloadState) {
                             MainViewModel.DownloadState.DOWNLOADING -> {
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -260,7 +277,7 @@ class MainActivity : ComponentActivity() {
                             Spacer(Modifier.height(8.dp))
                             Text(
                                 if (isBriefRunning)
-                                    "Shows AI-powered greetings, weather and news in Samsung Now Bar"
+                                    "Shows on-device AICore greetings, weather, news and System Intelligence context in Samsung Now Bar"
                                 else
                                     "Tap Start → allow background permission → tap Start again",
                                 style = MaterialTheme.typography.bodySmall,
@@ -311,6 +328,118 @@ class MainActivity : ComponentActivity() {
                                 Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Open NowBrief")
+                            }
+                        }
+                    }
+                }
+
+                // ── On-Device AI (AICore) & System Intelligence Card ─────
+                item {
+                    Text(
+                        "On-Device AI & System Intelligence",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = if (aiCoreStatus.isReady) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "Android AICore (Zero API Keys)",
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                    Text(
+                                        aiCoreStatus.label,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (aiCoreStatus.availability == AiCoreAvailability.DOWNLOADABLE) {
+                                    FilledTonalButton(onClick = { viewModel.downloadAiCoreModel() }) {
+                                        Text("Download")
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    Icons.Default.Hub,
+                                    contentDescription = null,
+                                    tint = if (siSnapshot.status == SiConnectionStatus.CONNECTED)
+                                        MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "System Intelligence Link",
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                    val siDetail = when (siSnapshot.status) {
+                                        SiConnectionStatus.CONNECTED -> {
+                                            val total = siSnapshot.stats?.totalItems ?: 0
+                                            val evs = siSnapshot.calendarEvents.size
+                                            val notifs = siSnapshot.recentNotifications.size
+                                            "Connected · $total indexed · $evs events · $notifs recent notifications"
+                                        }
+                                        SiConnectionStatus.PERMISSION_REQUIRED ->
+                                            "Permission required to read on-device calendar & notifications"
+                                        SiConnectionStatus.LOCKED_IN_SI ->
+                                            "Locked by Zero-Trust Privacy — approve NowBrief inside System Intelligence"
+                                        SiConnectionStatus.NOT_INSTALLED ->
+                                            "Install System Intelligence for personal schedule & notification briefs"
+                                    }
+                                    Text(
+                                        siDetail,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            when (siSnapshot.status) {
+                                SiConnectionStatus.PERMISSION_REQUIRED -> {
+                                    Button(
+                                        onClick = {
+                                            siPermissionLauncher.launch(
+                                                SystemIntelligenceClient.PERMISSION_ACCESS_INDEXED_FILES
+                                            )
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) { Text("Grant System Intelligence Access") }
+                                }
+                                SiConnectionStatus.LOCKED_IN_SI -> {
+                                    FilledTonalButton(
+                                        onClick = { viewModel.openSystemIntelligenceApp() },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) { Text("Approve in System Intelligence") }
+                                }
+                                SiConnectionStatus.CONNECTED -> {
+                                    OutlinedButton(
+                                        onClick = { viewModel.openSystemIntelligenceApp() },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) { Text("Open System Intelligence") }
+                                }
+                                SiConnectionStatus.NOT_INSTALLED -> Unit
                             }
                         }
                     }

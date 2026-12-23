@@ -1,5 +1,7 @@
 package com.kakao.taxi.data.model
 
+import com.kakao.taxi.ai.AiCoreStatus
+
 data class WeatherData(
     val condition: String = "Clear",
     val temperature: Double = 0.0,
@@ -38,9 +40,52 @@ data class MusicRecommendation(
 
 data class DailyFocus(
     val goal: String = "",              // AI-generated single focus for the day
-    val steps: String = "",            // Actionable micro-steps
+    val steps: String = "",             // Actionable micro-steps
     val completed: Boolean = false
 )
+
+enum class SiConnectionStatus {
+    NOT_INSTALLED,
+    PERMISSION_REQUIRED,
+    LOCKED_IN_SI,
+    CONNECTED,
+}
+
+data class SiStats(
+    val totalItems: Int = 0,
+    val embeddedItems: Int = 0,
+    val lastRunMs: Long = 0L,
+    val lastRunSummary: String = "",
+    val modelSignature: String = "",
+)
+
+data class SiContextItem(
+    val id: String,
+    val type: String,
+    val title: String,
+    val subtitle: String = "",
+    val shortDescription: String = "",
+    val bodyText: String = "",
+    val tags: String = "",
+    val uri: String = "",
+    val timestampMs: Long = 0L,
+)
+
+data class SystemIntelligenceSnapshot(
+    val status: SiConnectionStatus = SiConnectionStatus.NOT_INSTALLED,
+    val stats: SiStats? = null,
+    val calendarEvents: List<SiContextItem> = emptyList(),
+    val recentNotifications: List<SiContextItem> = emptyList(),
+    val recentFiles: List<SiContextItem> = emptyList(),
+    val recentPhotos: List<SiContextItem> = emptyList(),
+    val localLlmReady: Boolean = false,
+    val localLlmName: String = "",
+    val fetchedAtMs: Long = 0L,
+) {
+    val hasPersonalContext: Boolean
+        get() = calendarEvents.isNotEmpty() || recentNotifications.isNotEmpty() ||
+            recentFiles.isNotEmpty() || recentPhotos.isNotEmpty()
+}
 
 data class NowBriefSummary(
     val greeting: String = "",
@@ -48,18 +93,22 @@ data class NowBriefSummary(
     val weatherAdvice: String = "",
     val daySummary: String = "",
     val newsSummary: String = "",
+    val personalSummary: String = "",   // On-device AI digest of System Intelligence context
     val musicMood: String = "",
     val tip: String = "",
     val quote: String = "",
     val tips: List<String> = emptyList(),
     val music: MusicRecommendation? = null,
-    val focus: DailyFocus? = null      // Daily focus goal
+    val focus: DailyFocus? = null       // Daily focus goal
 )
 
 data class BriefState(
     val summary: NowBriefSummary = NowBriefSummary(),
     val weather: WeatherData = WeatherData(),
     val news: List<NewsArticle> = emptyList(),
+    val siSnapshot: SystemIntelligenceSnapshot = SystemIntelligenceSnapshot(),
+    val aiCoreStatus: AiCoreStatus = AiCoreStatus(),
+    val aiEngineLabel: String = "On-Device AICore",
     val isLoading: Boolean = false,
     val error: String? = null,
     val lastUpdated: Long = 0L

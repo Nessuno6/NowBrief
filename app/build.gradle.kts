@@ -23,9 +23,12 @@ android {
         applicationId = "com.kakao.taxi"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        // ⚠️  DO NOT edit these manually — CI patches them from the git tag (v1.4 → "1.4")
-        versionCode = 43         // overwritten by CI: git rev-list --count HEAD
-        versionName = "2.0.8-beta.8"  // overwritten by CI: git tag --points-at HEAD
+        // Overwritten by CI when building from a vX.Y tag
+        versionCode = 44
+        versionName = "3.2.0"
+
+        buildConfigField("String", "GITHUB_OWNER", "\"Nessuno6\"")
+        buildConfigField("String", "GITHUB_REPO", "\"NowBrief\"")
     }
     packaging {
         resources {
@@ -96,6 +99,15 @@ dependencies {
     implementation(libs.kyant.backdrop)              // Compose: io.github.kyant0:backdrop
     implementation(libs.kyant.shapes)                 // Compose: io.github.kyant0:shapes (provides com.kyant.shapes.Capsule)
     implementation(libs.qmdeve.liquidglass.core)      // View/XML: com.qmdeve.liquidglass:core (Android 13+, degrades gracefully below)
+
+    // On-device AI via Android AICore (ML Kit GenAI Prompt API — Gemini Nano, zero API keys)
+    implementation(libs.mlkit.genai.prompt)
+
+    // Periodic 24-hour background auto-update checks against GitHub Releases
+    implementation(libs.androidx.work.runtime.ktx)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
 
 }
 

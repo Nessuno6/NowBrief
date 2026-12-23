@@ -6,6 +6,7 @@ import android.net.ConnectivityManager
 import android.os.PowerManager
 import org.koin.android.ext.koin.androidContext
 import org.koin.dsl.module
+import com.kakao.taxi.ai.AiCoreBriefEngine
 import com.kakao.taxi.data.repository.DataStoreRepository
 import com.kakao.taxi.data.repository.NetworkRepository
 import com.kakao.taxi.data.repository.HealthConnectRepository
@@ -13,6 +14,7 @@ import com.kakao.taxi.data.repository.NowBriefRepository
 import com.kakao.taxi.data.repository.dataStore
 import com.kakao.taxi.data.source.impl.SpeedDataSource
 import com.kakao.taxi.service.NotificationHelper
+import com.kakao.taxi.si.SystemIntelligenceClient
 import com.kakao.taxi.ui.overlay.OverlayWindow
 
 val appModule = module {
@@ -22,8 +24,10 @@ val appModule = module {
     single { DataStoreRepository(androidContext().dataStore) }
     single { SpeedDataSource(get()) }
 
+    single { AiCoreBriefEngine() }
+    single { SystemIntelligenceClient(androidContext()) }
     single { NetworkRepository(get(), get()) }
-    single { NowBriefRepository(androidContext(), get()) }
+    single { NowBriefRepository(androidContext(), get(), get(), get()) }
     single { HealthConnectRepository(androidContext()) }
 
     factory { NotificationHelper(androidContext()) }

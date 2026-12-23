@@ -9,11 +9,18 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
-import com.kakao.taxi.data.repository.NetworkRepository
+import com.kakao.taxi.BuildConfig
+import com.kakao.taxi.ai.AiCoreBriefEngine
+import com.kakao.taxi.data.model.SystemIntelligenceSnapshot
 import com.kakao.taxi.data.repository.DataStoreRepository
+import com.kakao.taxi.data.repository.NetworkRepository
+import com.kakao.taxi.data.repository.NowBriefRepository
+import com.kakao.taxi.si.SystemIntelligenceClient
+import com.kakao.taxi.updater.GitHubUpdater
 import android.os.PowerManager as AndroidPowerManager
 
 class SettingsViewModel(
@@ -22,6 +29,46 @@ class SettingsViewModel(
     private val repository: NetworkRepository by inject()
     private val dataStoreRepo: DataStoreRepository by inject()
     private val powerManager: AndroidPowerManager by inject()
+    private val aiCoreEngine: AiCoreBriefEngine by inject()
+    private val siClient: SystemIntelligenceClient by inject()
+    private val briefRepository: NowBriefRepository by inject()
+
+    val aiCoreStatus = aiCoreEngine.status
+    val siSnapshot = MutableStateFlow(SystemIntelligenceSnapshot())
+    val manualUpdateStatus = MutableStateFlow<String?>(null)
+
+    fun refreshIntelligence() {
+        viewModelScope.launch {
+            briefRepository.refreshAiCoreStatus()
+            siSnapshot.value = briefRepository.refreshSystemIntelligenceOnly()
+        }
+    }
+
+    fun downloadAiCoreModel() {
+        viewModelScope.launch {
+            briefRepository.downloadAiCoreModel()
+        }
+    }
+
+    fun openSystemIntelligenceApp(): Boolean = siClient.openSystemIntelligenceApp()
+
+    fun checkForUpdatesNow() {
+        viewModelScope.launch {
+            manualUpdateStatus.value = "Checking GitHub Releases…"
+            val betaMode = isBetaModeEnabled.first()
+            GitHubUpdater.checkForUpdate(BuildConfig.VERSION_NAME, betaMode)
+                .onSuccess { info ->
+                    manualUpdateStatus.value = if (info.hasUpdate) {
+                        "Update ${info.displayVersion} available — return to Home to install"
+                    } else {
+                        "Up to date (v${BuildConfig.VERSION_NAME})"
+                    }
+                }
+                .onFailure { err ->
+                    manualUpdateStatus.value = "Check failed: ${err.message ?: "Network error"}"
+                }
+        }
+    }
 
     val healthSourceMode = dataStoreRepo.healthSourceMode
 
@@ -98,6 +145,7 @@ class SettingsViewModel(
             isIgnoringBatteryOptimizations.value =
                 powerManager.isIgnoringBatteryOptimizations(application.packageName)
             checkAutoStartPermissions()
+            refreshIntelligence()
         }
     }
 

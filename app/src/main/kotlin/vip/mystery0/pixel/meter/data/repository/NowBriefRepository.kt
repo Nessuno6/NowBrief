@@ -8,7 +8,10 @@ import android.location.LocationManager
 import android.os.Bundle
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.kakao.taxi.ai.AiCoreBriefEngine
+import com.kakao.taxi.ai.AiCoreStatus
 import com.kakao.taxi.data.model.*
+import com.kakao.taxi.si.SystemIntelligenceClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -18,7 +21,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -28,71 +30,62 @@ import kotlin.coroutines.resume
 
 class NowBriefRepository(
     private val context: Context,
-    private val dataStore: DataStoreRepository
+    private val dataStore: DataStoreRepository,
+    private val aiCoreEngine: AiCoreBriefEngine,
+    private val siClient: SystemIntelligenceClient,
 ) {
     companion object {
         private const val TAG = "NowBriefRepository"
-        // ── Obfuscated API keys (XOR encoded — not plaintext in APK) ───────
-        // To regenerate: each byte XOR'd with repeating salt key
-        // Salt: "NowBrief2024!" repeated
-        private val SALT = "NowBrief2024!".toByteArray()
-        private fun dec(enc: ByteArray): String {
-            val out = ByteArray(enc.size)
-            for (i in enc.indices) out[i] = (enc[i].toInt() xor SALT[i % SALT.size].toInt()).toByte()
-            return String(out)
-        }
-        // AIzaSyA1AIu5DHr5qXtqfuydUn7Yj8QKvOQPh_8
-        private val ENC_GEMINI = byteArrayOf(15,38,13,35,33,16,36,87,115,121,71,1,101,6,29,66,51,42,29,20,0,71,73,86,97,79,121,54,29,122,35,34,19,41,99,96,90,107,25)
-        // c317a0306e8a44a3abde147739862e1c
-        private val ENC_WORLDNEWS = byteArrayOf(45,92,70,117,19,89,86,86,4,85,10,85,21,122,14,68,35,16,13,0,87,6,7,5,7,24,118,89,69,39,67,10)
-        // pub_17bb40c0b79c412084b85106fcdcbd9e
-        private val ENC_NEWSDATA = byteArrayOf(62,26,21,29,67,94,7,4,6,0,81,4,67,121,86,20,118,67,91,85,94,6,82,10,1,16,126,89,17,33,22,10,7,2,11,85)
 
-        private val GEMINI_API_KEY   by lazy { dec(ENC_GEMINI) }
-        private val WORLD_NEWS_API_KEY by lazy { dec(ENC_WORLDNEWS) }
-        private val NEWSDATA_API_KEY   by lazy { dec(ENC_NEWSDATA) }
-        private val GEMINI_URL get() =
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=$GEMINI_API_KEY"
-
-        // ── RSS feeds — zero quota, unlimited, fastest source ──────────────
+        // ── Keyless RSS feeds — zero API keys, zero quota, unlimited ─────────
         private val RSS_GLOBAL = listOf(
             "World"         to "https://feeds.bbci.co.uk/news/world/rss.xml",
-            "World"         to "https://feeds.reuters.com/reuters/topNews",
+            "World"         to "https://feeds.npr.org/1004/rss.xml",
             "Technology"    to "https://feeds.bbci.co.uk/news/technology/rss.xml",
             "Technology"    to "https://techcrunch.com/feed/",
             "Business"      to "https://feeds.bbci.co.uk/news/business/rss.xml",
-            "Business"      to "https://feeds.reuters.com/reuters/businessNews",
             "Science"       to "https://feeds.bbci.co.uk/news/science_and_environment/rss.xml",
             "Health"        to "https://feeds.bbci.co.uk/news/health/rss.xml",
             "Entertainment" to "https://feeds.bbci.co.uk/news/entertainment_and_arts/rss.xml",
             "Sports"        to "https://feeds.bbci.co.uk/sport/rss.xml"
         )
 
-        // Google News localised RSS — zero cost, adapts to any country
+        // Google News localised RSS — keyless, adapts to any country/language
         fun googleNewsRss(cc: String, lang: String) =
             "https://news.google.com/rss?hl=$lang-${cc.uppercase()}&gl=${cc.uppercase()}&ceid=${cc.uppercase()}:$lang"
 
-        // Country-specific trusted local RSS
+        // Country-specific trusted local RSS feeds (all keyless)
         private val RSS_LOCAL_BY_COUNTRY = mapOf(
-            "in" to listOf("General" to "https://feeds.feedburner.com/ndtvnews-top-stories",
-                           "General" to "https://timesofindia.indiatimes.com/rssfeedstopstories.cms"),
-            "us" to listOf("General" to "https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml",
-                           "General" to "https://feeds.npr.org/1001/rss.xml"),
-            "gb" to listOf("General" to "https://feeds.bbci.co.uk/news/uk/rss.xml",
-                           "General" to "https://www.theguardian.com/uk/rss"),
+            "in" to listOf(
+                "General" to "https://feeds.feedburner.com/ndtvnews-top-stories",
+                "General" to "https://timesofindia.indiatimes.com/rssfeedstopstories.cms",
+            ),
+            "us" to listOf(
+                "General" to "https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml",
+                "General" to "https://feeds.npr.org/1001/rss.xml",
+            ),
+            "gb" to listOf(
+                "General" to "https://feeds.bbci.co.uk/news/uk/rss.xml",
+                "General" to "https://www.theguardian.com/uk/rss",
+            ),
+            "it" to listOf(
+                "General" to "https://www.ansa.it/sito/ansait_rss.xml",
+                "General" to "https://www.repubblica.it/rss/homepage/rss2.0.xml",
+            ),
             "au" to listOf("General" to "https://www.abc.net.au/news/feed/51120/rss.xml"),
             "ca" to listOf("General" to "https://www.cbc.ca/cmlink/rss-topstories"),
             "de" to listOf("General" to "https://www.spiegel.de/schlagzeilen/tops/index.rss"),
             "fr" to listOf("General" to "https://www.lemonde.fr/rss/une.xml"),
+            "es" to listOf("General" to "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/portada"),
             "sg" to listOf("General" to "https://www.straitstimes.com/news/singapore/rss.xml"),
             "pk" to listOf("General" to "https://www.dawn.com/feeds/home"),
             "ng" to listOf("General" to "https://guardian.ng/feed/"),
             "za" to listOf("General" to "https://www.news24.com/rss"),
             "jp" to listOf("General" to "https://www3.nhk.or.jp/rss/news/cat0.xml"),
             "kr" to listOf("General" to "https://koreajoongangdaily.joins.com/section/rss/all.xml"),
-            "br" to listOf("General" to "https://g1.globo.com/rss/g1/")
+            "br" to listOf("General" to "https://g1.globo.com/rss/g1/"),
         )
-        // newsdata.io requires short codes: "ko", "ja", "de" etc — NOT full names
+
         private val COUNTRY_LANGUAGE_MAP = mapOf(
             "kr" to "ko", "jp" to "ja", "cn" to "zh",
             "de" to "de", "fr" to "fr", "es" to "es",
@@ -103,10 +96,10 @@ class NowBriefRepository(
             "th" to "th", "vn" to "vi", "id" to "id",
             "bd" to "bn", "pk" to "ur", "np" to "ne"
         )
+
         fun languageForCountry(countryCode: String): String =
             COUNTRY_LANGUAGE_MAP[countryCode] ?: "en"
 
-        // Map from country name → newsdata.io country code
         private val COUNTRY_CODE_MAP = mapOf(
             "india" to "in", "united states" to "us", "us" to "us", "usa" to "us",
             "united kingdom" to "gb", "uk" to "gb", "australia" to "au",
@@ -123,155 +116,96 @@ class NowBriefRepository(
             "argentina" to "ar", "colombia" to "co", "chile" to "cl"
         )
 
-        /** Returns a newsdata.io country code.
-         *  Falls back to device locale country (e.g. KR in Korea), then "us". */
         fun countryCodeForName(countryName: String): String =
             COUNTRY_CODE_MAP[countryName.lowercase().trim()]
                 ?: Locale.getDefault().country.lowercase().takeIf { it.isNotBlank() }
                 ?: "us"
+
+        internal fun extractJsonSlice(raw: String): String? {
+            val s = raw.indexOf('{')
+            val e = raw.lastIndexOf('}')
+            if (s < 0 || e <= s) return null
+            return raw.substring(s, e + 1)
+        }
+
+        internal fun extractJsonObject(raw: String): JSONObject? {
+            val slice = extractJsonSlice(raw) ?: return null
+            return runCatching { JSONObject(slice) }.getOrNull()
+        }
     }
 
     private val _briefState = MutableStateFlow(BriefState(isLoading = false))
     val briefState: StateFlow<BriefState> = _briefState.asStateFlow()
 
+    val aiCoreStatus: StateFlow<AiCoreStatus> = aiCoreEngine.status
+
     private var cachedLocation: Triple<Double, Double, String>? = null
+    private var cachedCountryCode: String =
+        Locale.getDefault().country.lowercase().takeIf { it.isNotBlank() } ?: "us"
 
-    // ── News cache: keyed by country code, expires after 30 min ─────────
-    // Prevents hammering World News API rate limits when many users refresh
-    private data class NewsCacheEntry(val articles: List<NewsArticle>, val fetchedAt: Long, val countryCode: String)
-    private var localNewsCache: NewsCacheEntry? = null
-    private var worldNewsCache: NewsCacheEntry? = null
-    private val NEWS_CACHE_TTL_MS = 30 * 60 * 1000L  // 30 minutes
-
-    private fun localNewsCacheValid(): Boolean {
-        val c = localNewsCache ?: return false
-        return c.countryCode == cachedCountryCode &&
-               (System.currentTimeMillis() - c.fetchedAt) < NEWS_CACHE_TTL_MS
-    }
-    private fun worldNewsCacheValid(): Boolean {
-        val c = worldNewsCache ?: return false
-        return (System.currentTimeMillis() - c.fetchedAt) < NEWS_CACHE_TTL_MS
-    }
     private var quoteIndex = (0..99).random()
     private val quotePool = listOf(
-        // Motivation & success
         "The best way to predict the future is to create it. — Abraham Lincoln",
         "It always seems impossible until it's done. — Nelson Mandela",
         "Do what you can, with what you have, where you are. — Theodore Roosevelt",
         "In the middle of difficulty lies opportunity. — Albert Einstein",
         "The journey of a thousand miles begins with one step. — Lao Tzu",
-        "That which does not kill us makes us stronger. — Friedrich Nietzsche",
-        "You miss 100% of the shots you don't take. — Wayne Gretzky",
         "Whether you think you can or you think you can't, you're right. — Henry Ford",
         "The only way to do great work is to love what you do. — Steve Jobs",
         "Simplicity is the ultimate sophistication. — Leonardo da Vinci",
         "Stay hungry, stay foolish. — Steve Jobs",
         "Be yourself; everyone else is already taken. — Oscar Wilde",
-        "I have not failed. I've just found 10,000 ways that won't work. — Thomas Edison",
-        "You only live once, but if you do it right, once is enough. — Mae West",
         "Live as if you were to die tomorrow. Learn as if you were to live forever. — Mahatma Gandhi",
-        "Without music, life would be a mistake. — Friedrich Nietzsche",
         "The secret of getting ahead is getting started. — Mark Twain",
         "It does not matter how slowly you go as long as you do not stop. — Confucius",
-        "Our greatest glory is not in never falling, but in rising every time we fall. — Confucius",
         "Everything you've ever wanted is on the other side of fear. — George Addair",
-        "Dream big and dare to fail. — Norman Vaughan",
-        "You must be the change you wish to see in the world. — Mahatma Gandhi",
-        "When we strive to become better than we are, everything around us becomes better too. — Paulo Coelho",
         "Happiness is not something ready made. It comes from your own actions. — Dalai Lama",
-        "It is during our darkest moments that we must focus to see the light. — Aristotle",
-        "Try to be a rainbow in someone's cloud. — Maya Angelou",
-        "Do not go where the path may lead; go instead where there is no path and leave a trail. — Ralph Waldo Emerson",
         "Not how long, but how well you have lived is the main thing. — Seneca",
-        "Your time is limited, so don't waste it living someone else's life. — Steve Jobs",
-        "Get busy living or get busy dying. — Stephen King",
-        // Wisdom & philosophy
         "Knowing yourself is the beginning of all wisdom. — Aristotle",
-        "The unexamined life is not worth living. — Socrates",
         "We are what we repeatedly do. Excellence is not an act, but a habit. — Aristotle",
-        "Count your age by friends, not years. Count your life by smiles, not tears. — John Lennon",
-        "In three words I can sum up everything I've learned about life: it goes on. — Robert Frost",
-        "No act of kindness, no matter how small, is ever wasted. — Aesop",
-        "To live is the rarest thing in the world. Most people exist, that is all. — Oscar Wilde",
-        "Yesterday is history, tomorrow is a mystery, today is a gift — that's why it's called the present. — Eleanor Roosevelt",
-        "A friend is someone who knows all about you and still loves you. — Elbert Hubbard",
-        "To handle yourself, use your head; to handle others, use your heart. — Eleanor Roosevelt",
-        // Perseverance
+        "Yesterday is history, tomorrow is a mystery, today is a gift. — Eleanor Roosevelt",
         "Fall seven times, stand up eight. — Japanese Proverb",
-        "Hard times never last, but hard people do. — Robert H. Schuller",
-        "Tough times never last, but tough people do. — Dr. Robert Schuller",
-        "The gem cannot be polished without friction, nor man perfected without trials. — Chinese Proverb",
-        "Character cannot be developed in ease and quiet. — Helen Keller",
         "You are never too old to set another goal or to dream a new dream. — C.S. Lewis",
-        "The difference between ordinary and extraordinary is that little extra. — Jimmy Johnson",
-        "Don't watch the clock; do what it does. Keep going. — Sam Levenson",
         "Energy and persistence conquer all things. — Benjamin Franklin",
-        "Perseverance is not a long race; it is many short races one after the other. — Walter Elliot",
-        // Creativity & learning
         "Creativity is intelligence having fun. — Albert Einstein",
-        "An investment in knowledge pays the best interest. — Benjamin Franklin",
-        "Education is the most powerful weapon which you can use to change the world. — Nelson Mandela",
-        "The more that you read, the more things you will know. — Dr. Seuss",
-        "Logic will get you from A to B. Imagination will take you everywhere. — Albert Einstein",
-        "The greatest discovery of all time is that a person can change his future by merely changing his attitude. — Oprah Winfrey",
-        "Once you stop learning, you start dying. — Albert Einstein",
-        "The beautiful thing about learning is that no one can take it away from you. — B.B. King",
-        // Courage & action
         "Courage is not the absence of fear, but the triumph over it. — Nelson Mandela",
-        "It takes courage to grow up and become who you really are. — E.E. Cummings",
-        "The most courageous act is still to think for yourself. Aloud. — Coco Chanel",
-        "Life shrinks or expands in proportion to one's courage. — Anais Nin",
-        "Twenty years from now you will be more disappointed by the things you didn't do than by the ones you did. — Mark Twain",
-        "A ship in harbor is safe, but that is not what ships are built for. — John A. Shedd",
-        "Do one thing every day that scares you. — Eleanor Roosevelt",
-        "You don't have to be great to start, but you have to start to be great. — Zig Ziglar",
-        // Happiness & peace
-        "Happiness depends upon ourselves. — Aristotle",
-        "The purpose of our lives is to be happy. — Dalai Lama",
         "Very little is needed to make a happy life; it is all within yourself. — Marcus Aurelius",
-        "Whoever is happy will make others happy too. — Anne Frank",
-        "Happiness is not a destination, it is a way of life. — Burton Hills",
-        "The happiest people don't have the best of everything, they make the best of everything. — Anonymous",
-        "Joy is not in things; it is in us. — Richard Wagner",
-        "Be happy for this moment. This moment is your life. — Omar Khayyam",
-        // Indian wisdom
-        "Strength does not come from physical capacity. It comes from an indomitable will. — Mahatma Gandhi",
-        "You have power over your mind — not outside events. Realize this, and you will find strength. — Marcus Aurelius",
-        "First they ignore you, then they laugh at you, then they fight you, then you win. — Mahatma Gandhi",
-        "A man is but the product of his thoughts. What he thinks, he becomes. — Mahatma Gandhi",
-        "The best way to find yourself is to lose yourself in the service of others. — Mahatma Gandhi",
-        "Arise, awake, and stop not until the goal is achieved. — Swami Vivekananda",
-        "Take up one idea. Make that one idea your life. — Swami Vivekananda",
-        "Talk to yourself once in a day, otherwise you may miss meeting an excellent person. — Swami Vivekananda",
-        "In a gentle way, you can shake the world. — Mahatma Gandhi",
+        "You have power over your mind — not outside events. — Marcus Aurelius",
         "The future depends on what you do today. — Mahatma Gandhi",
-        // Tech & modern
-        "Move fast and break things. — Mark Zuckerberg",
-        "Make something people want. — Paul Graham",
-        "The best way to not feel hopeless is to get up and do something. — Barack Obama",
-        "We cannot solve our problems with the same thinking we used when we created them. — Albert Einstein",
-        "Innovation distinguishes between a leader and a follower. — Steve Jobs",
-        "The people who are crazy enough to think they can change the world are the ones who do. — Steve Jobs",
-        "Technology is best when it brings people together. — Matt Mullenweg",
         "Any sufficiently advanced technology is indistinguishable from magic. — Arthur C. Clarke",
-        // Short punchy
-        "Just do it. — Nike",
-        "Think different. — Apple",
         "Less is more. — Ludwig Mies van der Rohe",
-        "Progress, not perfection. — Anonymous",
-        "Done is better than perfect. — Sheryl Sandberg",
-        "Work hard, be kind, and amazing things will happen. — Conan O'Brien",
         "Act as if what you do makes a difference. It does. — William James",
-        "Nothing is impossible. The word itself says 'I'm possible.' — Audrey Hepburn",
-        "If not us, who? If not now, when? — John F. Kennedy",
-        "Be the change. — Mahatma Gandhi"
     ).shuffled().toMutableList()
 
     fun getNextQuote(): String = quotePool[quoteIndex++ % quotePool.size]
 
-    /** Call this after location permission is granted so the next fetch gets real coordinates. */
     fun clearLocationCache() {
         cachedLocation = null
+    }
+
+    fun close() {
+        aiCoreEngine.close()
+    }
+
+    suspend fun refreshAiCoreStatus(): AiCoreStatus {
+        val status = aiCoreEngine.inspectStatus()
+        _briefState.value = _briefState.value.copy(aiCoreStatus = status)
+        return status
+    }
+
+    suspend fun downloadAiCoreModel(): Result<Unit> {
+        val res = aiCoreEngine.downloadModelIfNeeded()
+        _briefState.value = _briefState.value.copy(aiCoreStatus = aiCoreEngine.status.value)
+        if (res.isSuccess) {
+            refreshAll()
+        }
+        return res
+    }
+
+    suspend fun refreshSystemIntelligenceOnly(): SystemIntelligenceSnapshot {
+        val snap = siClient.fetchBriefSnapshot()
+        _briefState.value = _briefState.value.copy(siSnapshot = snap)
+        return snap
     }
 
     fun getContextualGreeting(): String {
@@ -289,91 +223,219 @@ class NowBriefRepository(
     suspend fun refreshAll() {
         _briefState.value = _briefState.value.copy(isLoading = true, error = null)
         try {
-            val weather = fetchWeather()
-            val news    = fetchNews()
-            val summary = fetchGeminiSummary(weather, news)
-            val focus   = fetchDailyFocus(weather)
+            val (weather, news, siSnap, aiStatus) = coroutineScope {
+                val weatherJob = async { fetchWeather() }
+                val siJob = async { siClient.fetchBriefSnapshot() }
+                val aiStatusJob = async { aiCoreEngine.inspectStatus() }
+                val w = weatherJob.await()
+                val newsJob = async { fetchNews() }
+                Quad(w, newsJob.await(), siJob.await(), aiStatusJob.await())
+            }
+
+            val (summary, engineLabel) = generateOnDeviceBrief(weather, news, siSnap)
+            val focus = generateDailyFocus(weather, siSnap)
+
             _briefState.value = BriefState(
-                summary     = summary.copy(focus = focus),
-                weather     = weather,
-                news        = news,
-                isLoading   = false,
-                lastUpdated = System.currentTimeMillis()
+                summary = summary.copy(focus = focus),
+                weather = weather,
+                news = news,
+                siSnapshot = siSnap,
+                aiCoreStatus = aiCoreEngine.status.value,
+                aiEngineLabel = engineLabel,
+                isLoading = false,
+                lastUpdated = System.currentTimeMillis(),
             )
         } catch (e: Exception) {
             Log.e(TAG, "refreshAll error", e)
             _briefState.value = _briefState.value.copy(
                 isLoading = false,
-                error     = e.message ?: "Failed to load data"
+                error = e.message ?: "Failed to load data",
             )
         }
     }
 
-    /** One powerful AI-generated focus goal for the day */
-    private suspend fun fetchDailyFocus(weather: WeatherData): com.kakao.taxi.data.model.DailyFocus =
-        withContext(Dispatchers.IO) {
-            try {
-                val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
-                val timeOfDay = when { hour < 12 -> "morning"; hour < 17 -> "afternoon"; else -> "evening" }
-                val prompt = """Return ONLY valid JSON, no markdown, no explanation:
-{"goal":"One clear focus goal for the $timeOfDay (max 8 words)","steps":"Two micro-actions separated by a dot (max 10 words each)"}
-Context: ${weather.condition} ${weather.temperature.toInt()}C in ${weather.cityName}, UV ${weather.uvIndex}, Air quality: ${weather.airQualityLabel.ifBlank { "Good" }}.""".trimIndent()
-                val raw = callGemini(buildGeminiRequest(prompt, 0.8, 200))
-                val s = raw.indexOf('{'); val e = raw.lastIndexOf('}')
-                if (s < 0 || e < 0) return@withContext com.kakao.taxi.data.model.DailyFocus()
-                val j = JSONObject(raw.substring(s, e + 1))
-                com.kakao.taxi.data.model.DailyFocus(
-                    goal  = j.optString("goal", "").trim(),
-                    steps = j.optString("steps", "").trim()
-                )
-            } catch (e: Exception) {
-                Log.e(TAG, "fetchDailyFocus: ${e.message}")
-                com.kakao.taxi.data.model.DailyFocus()
+    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+
+    /**
+     * Runs on-device inference with a zero-API-key fallback chain:
+     * 1. Direct Android AICore (ML Kit GenAI Prompt API — Gemini Nano)
+     * 2. System Intelligence local LLM bridge (`run_local_llm`, e.g. Gemini Nano or LiteRT-LM Qwen)
+     */
+    private suspend fun runOnDeviceInference(
+        systemInstruction: String,
+        prompt: String,
+        siSnap: SystemIntelligenceSnapshot,
+        temperature: Float = 0.25f,
+        maxOutputTokens: Int = 512,
+    ): Pair<String, String>? {
+        // 1. Primary: Direct Android AICore (Gemini Nano)
+        val direct = aiCoreEngine.generate(
+            systemInstruction = systemInstruction,
+            prompt = prompt,
+            temperature = temperature,
+            topK = 10,
+            maxOutputTokens = maxOutputTokens,
+        )
+        if (direct.isSuccess) {
+            return direct.getOrThrow() to "Gemini Nano · AICore"
+        }
+
+        // 2. Secondary: System Intelligence on-device LLM bridge (still 100% local, zero API keys)
+        if (siSnap.status == SiConnectionStatus.CONNECTED && siSnap.localLlmReady) {
+            val viaSi = siClient.runLocalLlm(systemInstruction, prompt)
+            if (viaSi.isSuccess) {
+                val (reply, modelName) = viaSi.getOrThrow()
+                return reply to "System Intelligence · $modelName"
             }
         }
 
-    /** Fetches a fresh quote + music from Gemini and updates state in-place, without reloading weather/news. */
+        Log.w(TAG, "No on-device AI engine ready: ${direct.exceptionOrNull()?.message}")
+        return null
+    }
+
+    private fun buildSystemIntelligencePromptBlock(siSnap: SystemIntelligenceSnapshot): String {
+        if (siSnap.status != SiConnectionStatus.CONNECTED || !siSnap.hasPersonalContext) return ""
+        return buildString {
+            if (siSnap.calendarEvents.isNotEmpty()) {
+                appendLine("<calendar>")
+                siSnap.calendarEvents.take(4).forEach { ev ->
+                    val time = formatShortTimestamp(ev.timestampMs)
+                    val detail = ev.subtitle.ifBlank { ev.shortDescription }.take(70)
+                    appendLine("- ${if (time.isNotBlank()) "[$time] " else ""}${ev.title.take(80)}${if (detail.isNotBlank()) " ($detail)" else ""}")
+                }
+                appendLine("</calendar>")
+            }
+            if (siSnap.recentNotifications.isNotEmpty()) {
+                appendLine("<notifications>")
+                siSnap.recentNotifications.take(4).forEach { n ->
+                    val body = n.shortDescription.ifBlank { n.subtitle }.take(70)
+                    appendLine("- ${n.title.take(60)}${if (body.isNotBlank()) ": $body" else ""}")
+                }
+                appendLine("</notifications>")
+            }
+            if (siSnap.recentFiles.isNotEmpty()) {
+                appendLine("<recent_files>")
+                siSnap.recentFiles.take(2).forEach { f ->
+                    appendLine("- ${f.title.take(60)}")
+                }
+                appendLine("</recent_files>")
+            }
+        }.trim()
+    }
+
+    private suspend fun generateDailyFocus(
+        weather: WeatherData,
+        siSnap: SystemIntelligenceSnapshot,
+    ): DailyFocus = withContext(Dispatchers.IO) {
+        try {
+            val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+            val timeOfDay = when {
+                hour < 12 -> "morning"
+                hour < 17 -> "afternoon"
+                else -> "evening"
+            }
+            val nextEvent = siSnap.calendarEvents.firstOrNull()?.title?.take(60).orEmpty()
+            val system = "Return ONLY a valid JSON object with keys goal and steps. No markdown."
+            val prompt = buildString {
+                appendLine("Generate one focus goal for this $timeOfDay.")
+                appendLine("Rules:")
+                appendLine("- goal: max 8 words.")
+                appendLine("- steps: 2 short micro-actions separated by a period (max 8 words each).")
+                appendLine("Example output: {\"goal\":\"Prepare for team sync and hydrate\",\"steps\":\"Review meeting notes early. Drink a glass of water\"}")
+                appendLine("<context>")
+                appendLine("Weather: ${weather.condition} ${weather.temperature.toInt()}C in ${weather.cityName}, UV ${weather.uvIndex}, AQI ${weather.airQualityLabel.ifBlank { "Good" }}")
+                if (nextEvent.isNotBlank()) appendLine("Next event: $nextEvent")
+                appendLine("</context>")
+            }
+
+            val result = runOnDeviceInference(system, prompt, siSnap, temperature = 0.35f, maxOutputTokens = 140)
+            val json = result?.first?.let { extractJsonObject(it) }
+            if (json != null) {
+                val goal = json.optString("goal", "").trim()
+                val steps = json.optString("steps", "").trim()
+                if (goal.isNotBlank()) return@withContext DailyFocus(goal = goal, steps = steps)
+            }
+            buildFallbackFocus(weather, siSnap, timeOfDay)
+        } catch (e: Exception) {
+            Log.e(TAG, "generateDailyFocus error: ${e.message}")
+            buildFallbackFocus(weather, siSnap, "day")
+        }
+    }
+
+    private fun buildFallbackFocus(
+        weather: WeatherData,
+        siSnap: SystemIntelligenceSnapshot,
+        timeOfDay: String,
+    ): DailyFocus {
+        val nextEvent = siSnap.calendarEvents.firstOrNull()
+        if (nextEvent != null) {
+            val time = formatShortTimestamp(nextEvent.timestampMs)
+            return DailyFocus(
+                goal = "Stay ready for ${nextEvent.title.take(36)}",
+                steps = buildString {
+                    append(if (time.isNotBlank()) "Check details before $time." else "Review event notes ahead of time.")
+                    append(" Take a short break right after.")
+                },
+            )
+        }
+        return when {
+            weather.rainChance >= 50 -> DailyFocus(
+                goal = "Plan a smooth rainy $timeOfDay",
+                steps = "Pack an umbrella before heading out. Group errands indoors.",
+            )
+            else -> DailyFocus(
+                goal = "Finish one high-impact task this $timeOfDay",
+                steps = "Pick your top priority first. Protect 30 minutes of deep focus.",
+            )
+        }
+    }
+
+    /** Refreshes quote and music using on-device AICore without reloading weather/news. */
     suspend fun refreshQuoteAndMusic() = withContext(Dispatchers.IO) {
         try {
             val current = _briefState.value
             val weather = current.weather
-            val news    = current.news
             if (weather.cityName == "Unknown" && weather.temperature == 0.0) return@withContext
 
-            val hour      = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-            val timeOfDay = when { hour < 12 -> "morning"; hour < 17 -> "afternoon"; hour < 21 -> "evening"; else -> "night" }
-            val today     = SimpleDateFormat("EEEE, MMMM d", Locale.getDefault()).format(Date())
+            val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+            val timeOfDay = when {
+                hour < 12 -> "morning"
+                hour < 17 -> "afternoon"
+                hour < 21 -> "evening"
+                else -> "night"
+            }
 
+            val system = "Return ONLY a valid JSON object. No markdown."
             val prompt = """
-You are NowBrief. Generate a fresh inspiring quote and music recommendation.
-Today: $today ($timeOfDay), Weather: ${weather.condition} ${weather.temperature.toInt()}°C in ${weather.cityName}.
-Respond ONLY with valid JSON (no markdown):
-{
-  "quote": "Inspiring quote with attribution",
-  "musicTitle": "A real song title different from last time",
-  "musicArtist": "Artist name",
-  "musicMoodTags": ["mood1", "mood2"],
-  "musicReason": "Max 8 words why"
-}
+Pick 1 inspiring quote and 1 real song for a $timeOfDay mood.
+<context>
+Weather: ${weather.condition} ${weather.temperature.toInt()}C in ${weather.cityName}
+</context>
+JSON keys: quote, musicTitle, musicArtist, musicMoodTags (array of 2 words), musicReason (max 8 words).
 """.trimIndent()
 
-            val text = callGemini(buildGeminiRequest(prompt, 1.0, 400))
-            val data = JSONObject(text)
+            val result = runOnDeviceInference(system, prompt, current.siSnapshot, temperature = 0.5f, maxOutputTokens = 200)
+            val data = result?.first?.let { extractJsonObject(it) }
 
-            val moodTagsArr = data.optJSONArray("musicMoodTags")
-            val moodTags = if (moodTagsArr != null && moodTagsArr.length() >= 2)
+            val moodTagsArr = data?.optJSONArray("musicMoodTags")
+            val moodTags = if (moodTagsArr != null && moodTagsArr.length() >= 2) {
                 listOf(moodTagsArr.getString(0), moodTagsArr.getString(1))
-            else listOf("Uplifting", "Fresh")
+            } else {
+                listOf("Uplifting", "Fresh")
+            }
 
+            val fallbackMusic = defaultMusicForHour(hour)
             val newSummary = current.summary.copy(
-                // Always advance to next quote — use Gemini's if returned, else local pool
-                quote = data.optString("quote", "").ifBlank { getNextQuote() },
+                quote = data?.optString("quote", "")?.takeIf { it.isNotBlank() } ?: getNextQuote(),
                 music = MusicRecommendation(
-                    title  = data.optString("musicTitle", current.summary.music?.title ?: "Lovely Day"),
-                    artist = data.optString("musicArtist", current.summary.music?.artist ?: "Bill Withers"),
-                    mood   = moodTags.joinToString(" · "),
-                    reason = data.optString("musicReason", "Perfect for now")
-                )
+                    title = data?.optString("musicTitle", "")?.takeIf { it.isNotBlank() }
+                        ?: current.summary.music?.title ?: fallbackMusic.title,
+                    artist = data?.optString("musicArtist", "")?.takeIf { it.isNotBlank() }
+                        ?: current.summary.music?.artist ?: fallbackMusic.artist,
+                    mood = moodTags.joinToString(" · "),
+                    reason = data?.optString("musicReason", "")?.takeIf { it.isNotBlank() }
+                        ?: fallbackMusic.reason,
+                ),
             )
             _briefState.value = current.copy(summary = newSummary)
         } catch (e: Exception) {
@@ -384,11 +446,9 @@ Respond ONLY with valid JSON (no markdown):
     // ── LOCATION ────────────────────────────────────────────────────
 
     private suspend fun getLocation(): Triple<Double, Double, String> {
-        // 1. Return in-memory cache if available (within same session)
         cachedLocation?.let { return it }
 
         return withContext(Dispatchers.IO) {
-            // 2. Try to get a fresh location from device (with 8s timeout)
             val fresh = tryGetFreshLocation()
             if (fresh != null) {
                 val city = reverseGeocode(fresh.first, fresh.second)
@@ -398,26 +458,16 @@ Respond ONLY with valid JSON (no markdown):
                 return@withContext result
             }
 
-            // 3. Fall back to last persisted location from DataStore
             val persisted = try { dataStore.loadLocation() } catch (_: Exception) { null }
             if (persisted != null) {
                 cachedLocation = persisted
                 return@withContext persisted
             }
 
-            // 4. Ultimate fallback — do NOT cache this so next call retries
-            Triple(22.5958, 88.2636, "Howrah")
+            Triple(41.9028, 12.4964, "Your City")
         }
     }
 
-    /**
-     * Tries to get a fresh device location.
-     * Uses a dedicated HandlerThread so we never block or deadlock the main thread.
-     * Strategy:
-     *   1. getLastKnownLocation (instant) — use if < 30 min old
-     *   2. requestLocationUpdates with 10s timeout on a background HandlerThread
-     *   3. Return null if both fail (caller will use DataStore fallback)
-     */
     private suspend fun tryGetFreshLocation(): Pair<Double, Double>? {
         if (ContextCompat.checkSelfPermission(
                 context, Manifest.permission.ACCESS_COARSE_LOCATION
@@ -430,7 +480,6 @@ Respond ONLY with valid JSON (no markdown):
         return withContext(Dispatchers.IO) {
             val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
 
-            // Step 1: check last known from all enabled providers
             val enabledProviders = try { lm.getProviders(true) } catch (_: Exception) { emptyList() }
             var best: android.location.Location? = null
             for (provider in enabledProviders) {
@@ -438,22 +487,17 @@ Respond ONLY with valid JSON (no markdown):
                 if (best == null || loc.accuracy < best.accuracy) best = loc
             }
             if (best != null && (System.currentTimeMillis() - best.time) < 30 * 60 * 1000L) {
-                Log.d(TAG, "Using recent last-known location: ${best.latitude}, ${best.longitude}")
                 return@withContext Pair(best.latitude, best.longitude)
             }
 
-            // Step 2: request a fresh update on a dedicated HandlerThread (avoids main-thread deadlock)
             val freshLoc = withTimeoutOrNull(12_000L) {
                 suspendCancellableCoroutine<android.location.Location?> { cont ->
-                    // Own looper so we never touch the main thread
                     val handlerThread = android.os.HandlerThread("LocationFix").also { it.start() }
-                    val handler = android.os.Handler(handlerThread.looper)
 
                     val listener = object : LocationListener {
                         override fun onLocationChanged(loc: android.location.Location) {
                             lm.removeUpdates(this)
                             handlerThread.quit()
-                            Log.d(TAG, "Fresh location fix: ${loc.latitude}, ${loc.longitude} acc=${loc.accuracy}m")
                             if (cont.isActive) cont.resume(loc)
                         }
                         @Deprecated("Deprecated in Java")
@@ -465,7 +509,6 @@ Respond ONLY with valid JSON (no markdown):
                         handlerThread.quit()
                     }
 
-                    // Prefer NETWORK (fast) then GPS (accurate but slow)
                     val provider = when {
                         lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
                         lm.isProviderEnabled(LocationManager.GPS_PROVIDER)     -> LocationManager.GPS_PROVIDER
@@ -475,14 +518,12 @@ Respond ONLY with valid JSON (no markdown):
                     if (provider != null) {
                         try {
                             lm.requestLocationUpdates(provider, 0L, 0f, listener, handlerThread.looper)
-                            Log.d(TAG, "Requested location updates via $provider")
                         } catch (e: Exception) {
                             Log.e(TAG, "requestLocationUpdates failed: ${e.message}")
                             handlerThread.quit()
                             cont.resume(null)
                         }
                     } else {
-                        Log.w(TAG, "No location provider enabled")
                         handlerThread.quit()
                         cont.resume(null)
                     }
@@ -490,18 +531,9 @@ Respond ONLY with valid JSON (no markdown):
             }
 
             val result = freshLoc ?: best
-            if (result != null) {
-                Log.d(TAG, "Location resolved: ${result.latitude}, ${result.longitude}")
-                Pair(result.latitude, result.longitude)
-            } else {
-                Log.w(TAG, "Could not resolve fresh location")
-                null
-            }
+            result?.let { Pair(it.latitude, it.longitude) }
         }
     }
-
-    // Default to device locale country until GPS resolves (e.g. "kr" in Korea, "us" in US)
-    private var cachedCountryCode: String = Locale.getDefault().country.lowercase().takeIf { it.isNotBlank() } ?: "us"
 
     private fun reverseGeocode(lat: Double, lon: Double): String {
         return try {
@@ -510,34 +542,30 @@ Respond ONLY with valid JSON (no markdown):
             conn.requestMethod = "GET"
             conn.connectTimeout = 8000
             conn.readTimeout = 8000
-            conn.setRequestProperty("User-Agent", "NowBriefApp/2.0 (contact@nowbrief.app)")
+            conn.setRequestProperty("User-Agent", "NowBriefApp/3.2 (open-source)")
             conn.setRequestProperty("Accept-Language", "en")
             val code = conn.responseCode
             val body = if (code in 200..299) conn.inputStream.bufferedReader().use { it.readText() }
-                       else { Log.w(TAG, "Nominatim HTTP $code"); return "Your City" }
+            else return "Your City"
             val json = JSONObject(body)
             val addr = json.optJSONObject("address")
 
-            // Extract country code directly (ISO 3166-1 alpha-2) — more reliable than name
             val countryCode = addr?.optString("country_code", "")?.lowercase() ?: ""
             if (countryCode.isNotBlank()) {
                 cachedCountryCode = countryCode
-                Log.d(TAG, "Geocoded: country_code='$countryCode'")
             } else {
                 val country = addr?.optString("country") ?: ""
                 if (country.isNotBlank()) cachedCountryCode = countryCodeForName(country)
-                Log.d(TAG, "Geocoded: country='$country' code='$cachedCountryCode'")
             }
 
-            // English city name — try progressively broader fields
-            addr?.optString("city")?.takeIf       { it.isNotBlank() }
-                ?: addr?.optString("town")?.takeIf    { it.isNotBlank() }
+            addr?.optString("city")?.takeIf { it.isNotBlank() }
+                ?: addr?.optString("town")?.takeIf { it.isNotBlank() }
                 ?: addr?.optString("municipality")?.takeIf { it.isNotBlank() }
-                ?: addr?.optString("village")?.takeIf  { it.isNotBlank() }
-                ?: addr?.optString("suburb")?.takeIf   { it.isNotBlank() }
+                ?: addr?.optString("village")?.takeIf { it.isNotBlank() }
+                ?: addr?.optString("suburb")?.takeIf { it.isNotBlank() }
                 ?: addr?.optString("district")?.takeIf { it.isNotBlank() }
-                ?: addr?.optString("county")?.takeIf   { it.isNotBlank() }
-                ?: addr?.optString("state")?.takeIf    { it.isNotBlank() }
+                ?: addr?.optString("county")?.takeIf { it.isNotBlank() }
+                ?: addr?.optString("state")?.takeIf { it.isNotBlank() }
                 ?: json.optString("display_name").split(",").firstOrNull()?.trim()
                 ?: "Your City"
         } catch (e: Exception) {
@@ -546,22 +574,21 @@ Respond ONLY with valid JSON (no markdown):
         }
     }
 
-    // ── WEATHER ─────────────────────────────────────────────────────
+    // ── WEATHER (100% keyless Open-Meteo) ────────────────────────────
 
     private suspend fun fetchWeather(): WeatherData = withContext(Dispatchers.IO) {
         try {
             val (lat, lon, city) = getLocation()
             val url = "https://api.open-meteo.com/v1/forecast?" +
-                      "latitude=$lat&longitude=$lon" +
-                      "&current=temperature_2m,relative_humidity_2m,apparent_temperature," +
-                      "weather_code,wind_speed_10m,precipitation_probability,uv_index,visibility" +
-                      "&daily=sunrise,sunset&timezone=auto&forecast_days=1"
-            val json    = JSONObject(httpGet(url))
+                "latitude=$lat&longitude=$lon" +
+                "&current=temperature_2m,relative_humidity_2m,apparent_temperature," +
+                "weather_code,wind_speed_10m,precipitation_probability,uv_index,visibility" +
+                "&daily=sunrise,sunset&timezone=auto&forecast_days=1"
+            val json = JSONObject(httpGet(url))
             val current = json.getJSONObject("current")
-            val daily   = json.getJSONObject("daily")
+            val daily = json.getJSONObject("daily")
             val (condition, icon) = wmoToCondition(current.getInt("weather_code"))
 
-            // Fetch Air Quality Index from Open-Meteo AQI endpoint (free, no key needed)
             var aqiValue = 0
             var aqiLabel = ""
             var aqiEmoji = "🟢"
@@ -571,44 +598,43 @@ Respond ONLY with valid JSON (no markdown):
                 val aqiJson = JSONObject(httpGet(aqiUrl))
                 aqiValue = aqiJson.optJSONObject("current")?.optInt("european_aqi", 0) ?: 0
                 val (label, emoji) = when {
-                    aqiValue <= 20  -> "Good"       to "🟢"
-                    aqiValue <= 40  -> "Fair"       to "🟡"
-                    aqiValue <= 60  -> "Moderate"   to "🟠"
-                    aqiValue <= 80  -> "Poor"       to "🔴"
-                    aqiValue <= 100 -> "Very Poor"  to "🟣"
-                    else            -> "Hazardous"  to "⚫"
+                    aqiValue <= 20  -> "Good"      to "🟢"
+                    aqiValue <= 40  -> "Fair"      to "🟡"
+                    aqiValue <= 60  -> "Moderate"  to "🟠"
+                    aqiValue <= 80  -> "Poor"      to "🔴"
+                    aqiValue <= 100 -> "Very Poor" to "🟣"
+                    else            -> "Hazardous" to "⚫"
                 }
-                aqiLabel = label; aqiEmoji = emoji
+                aqiLabel = label
+                aqiEmoji = emoji
             } catch (e: Exception) {
                 Log.w(TAG, "AQI fetch failed (non-critical): ${e.message}")
             }
 
             WeatherData(
-                condition         = condition,
-                temperature       = current.getDouble("temperature_2m"),
-                feelsLike         = current.getDouble("apparent_temperature"),
-                humidity          = current.getInt("relative_humidity_2m"),
-                windSpeed         = current.getDouble("wind_speed_10m"),
-                cityName          = city,
-                icon              = icon,
-                uvIndex           = current.optInt("uv_index", 0),
-                visibility        = current.optDouble("visibility", 10000.0) / 1000,
-                rainChance        = current.optInt("precipitation_probability", 0),
-                sunrise           = formatTime(daily.getJSONArray("sunrise").getString(0)),
-                sunset            = formatTime(daily.getJSONArray("sunset").getString(0)),
-                airQualityIndex   = aqiValue,
-                airQualityLabel   = aqiLabel,
-                airQualityEmoji   = aqiEmoji
+                condition = condition,
+                temperature = current.getDouble("temperature_2m"),
+                feelsLike = current.getDouble("apparent_temperature"),
+                humidity = current.getInt("relative_humidity_2m"),
+                windSpeed = current.getDouble("wind_speed_10m"),
+                cityName = city,
+                icon = icon,
+                uvIndex = current.optInt("uv_index", 0),
+                visibility = current.optDouble("visibility", 10000.0) / 1000,
+                rainChance = current.optInt("precipitation_probability", 0),
+                sunrise = formatTime(daily.getJSONArray("sunrise").getString(0)),
+                sunset = formatTime(daily.getJSONArray("sunset").getString(0)),
+                airQualityIndex = aqiValue,
+                airQualityLabel = aqiLabel,
+                airQualityEmoji = aqiEmoji,
             )
         } catch (e: Exception) {
             Log.e(TAG, "fetchWeather error", e)
-            WeatherData(condition = "Clear", temperature = 28.0, cityName = "Your City", icon = "☀️")
+            WeatherData(condition = "Clear", temperature = 22.0, cityName = "Your City", icon = "☀️")
         }
     }
 
-    // ══════════════════════════════════════════════════════════════════
-    // RSS PARSER — no external library, pure XML string parsing
-    // ══════════════════════════════════════════════════════════════════
+    // ── NEWS (100% keyless RSS — zero API keys) ──────────────────────
 
     private data class RssItem(
         val title: String,
@@ -616,13 +642,12 @@ Respond ONLY with valid JSON (no markdown):
         val link: String,
         val pubDate: String,
         val source: String,
-        val category: String
+        val category: String,
     )
 
-    /** Fetch one RSS URL and return parsed items. Tolerates malformed XML. */
     private fun fetchRss(url: String, defaultCategory: String, sourceName: String): List<RssItem> {
         return try {
-            val xml  = httpGetSafe(url, mapOf("User-Agent" to "NowBriefApp/2.0 RSS reader"))
+            val xml = httpGetSafe(url, mapOf("User-Agent" to "NowBriefApp/3.2 RSS reader"))
             parseRssXml(xml, defaultCategory, sourceName)
         } catch (e: Exception) {
             Log.w(TAG, "RSS fetch failed $url: ${e.message}")
@@ -630,17 +655,15 @@ Respond ONLY with valid JSON (no markdown):
         }
     }
 
-    /** Regex-based RSS/Atom XML parser — works without Android XML parser quirks */
     private fun parseRssXml(xml: String, defaultCategory: String, sourceName: String): List<RssItem> {
         val items = mutableListOf<RssItem>()
-        // Match <item>...</item> or <entry>...</entry> (Atom)
         val itemPattern = Regex("""<(?:item|entry)[^>]*>(.*?)</(?:item|entry)>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
         fun tag(block: String, name: String): String {
             val pattern = Regex("""<$name[^>]*>(?:<!\[CDATA\[)?(.*?)(?:]]>)?</$name>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
             return pattern.find(block)?.groupValues?.get(1)?.trim()
                 ?.replace("&amp;", "&")?.replace("&lt;", "<")?.replace("&gt;", ">")
                 ?.replace("&quot;", "\"")?.replace("&#39;", "'")
-                ?.replace(Regex("<[^>]+>"), "")  // strip inner tags
+                ?.replace(Regex("<[^>]+>"), "")
                 ?.trim() ?: ""
         }
         fun attrOrTag(block: String, tag: String, attr: String): String {
@@ -651,12 +674,12 @@ Respond ONLY with valid JSON (no markdown):
         for (match in itemPattern.findAll(xml)) {
             val block = match.groupValues[1]
             val title = tag(block, "title").take(200).ifBlank { continue }
-            val link  = attrOrTag(block, "link", "href").ifBlank { tag(block, "guid") }
-            val desc  = tag(block, "description").ifBlank { tag(block, "summary") }.ifBlank { tag(block, "content") }.take(300)
-            val date  = tag(block, "pubDate").ifBlank { tag(block, "published") }.ifBlank { tag(block, "updated") }
-            val cat   = tag(block, "category").ifBlank { defaultCategory }
-            val src   = sourceName.ifBlank {
-                try { java.net.URL(link).host.removePrefix("www.") } catch (_: Exception) { "rss" }
+            val link = attrOrTag(block, "link", "href").ifBlank { tag(block, "guid") }
+            val desc = tag(block, "description").ifBlank { tag(block, "summary") }.ifBlank { tag(block, "content") }.take(300)
+            val date = tag(block, "pubDate").ifBlank { tag(block, "published") }.ifBlank { tag(block, "updated") }
+            val cat = tag(block, "category").ifBlank { defaultCategory }
+            val src = sourceName.ifBlank {
+                try { URL(link).host.removePrefix("www.") } catch (_: Exception) { "rss" }
             }
             items.add(RssItem(title, desc, link, date, src, cat.replaceFirstChar { it.uppercaseChar() }))
             if (items.size >= 8) break
@@ -665,107 +688,42 @@ Respond ONLY with valid JSON (no markdown):
     }
 
     private fun RssItem.toArticle() = NewsArticle(
-        title       = title,
+        title = title,
         description = description,
-        source      = source,
-        url         = link,
+        source = source,
+        url = link,
         publishedAt = formatNewsDate(pubDate),
-        category    = category
+        category = category,
     )
 
-    // ── NEWS: RSS primary → World News API supplement → Gemini fallback ──
-
     private suspend fun fetchNews(): List<NewsArticle> = withContext(Dispatchers.IO) {
-        val cc   = cachedCountryCode.lowercase()
+        val cc = cachedCountryCode.lowercase()
         val lang = languageForCountry(cc)
 
-        // ── 1. RSS (parallel, no quota at all) ─────────────────────────
         val rssArticles = coroutineScope {
             val jobs = mutableListOf<kotlinx.coroutines.Deferred<List<RssItem>>>()
-
-            // Google News localised RSS — best local coverage for any country
-            jobs.add(async {
-                fetchRss(googleNewsRss(cc, lang), "General",
-                    "Google News ${cc.uppercase()}")
-            })
-
-            // Country-specific RSS feeds
+            jobs.add(async { fetchRss(googleNewsRss(cc, lang), "General", "Google News ${cc.uppercase()}") })
             RSS_LOCAL_BY_COUNTRY[cc]?.forEach { (cat, url) ->
                 jobs.add(async { fetchRss(url, cat, "") })
             }
-
-            // Global feeds (run 4 in parallel to keep it fast)
-            RSS_GLOBAL.take(6).forEach { (cat, url) ->
+            RSS_GLOBAL.forEach { (cat, url) ->
                 jobs.add(async { fetchRss(url, cat, "") })
             }
-
             jobs.flatMap { it.await() }
         }
 
-        val rssResult = rssArticles
+        val combined = rssArticles
             .distinctBy { it.title.take(55) }
             .sortedByDescending { parseRssDateMs(it.pubDate) }
             .map { it.toArticle() }
-
-        Log.d(TAG, "RSS: ${rssResult.size} articles from ${rssArticles.size} raw items")
-
-        // ── 2. World News API supplement (only if cache is warm — free call) ─
-        val worldNewsSupp = if (worldNewsCacheValid()) {
-            worldNewsCache!!.articles
-        } else if (rssResult.size < 6) {
-            // Only hit World News API if RSS returned too little
-            try { fetchWorldNewsGlobal() } catch (_: Exception) { emptyList() }
-        } else emptyList()
-
-        // ── 3. Local World News API (cache-first) ──────────────────────
-        val localApiSupp = if (localNewsCacheValid()) {
-            localNewsCache!!.articles
-        } else if (rssResult.count { it.category == "General" } < 3) {
-            try { fetchWorldNewsLocal() } catch (_: Exception) { emptyList() }
-        } else emptyList()
-
-        val combined = (rssResult + worldNewsSupp + localApiSupp)
-            .distinctBy { it.title.take(55) }
             .take(30)
 
-        Log.d(TAG, "fetchNews: ${combined.size} total (${rssResult.size} RSS + ${worldNewsSupp.size} WNA-world + ${localApiSupp.size} WNA-local)")
+        if (combined.isNotEmpty()) return@withContext combined
 
-        if (combined.size >= 3) return@withContext combined
-
-        // ── 4. Last resort: newsdata.io → Gemini ──────────────────────
-        Log.d(TAG, "All RSS failed, falling back to newsdata.io")
-        try {
-            val localLang = languageForCountry(cc)
-            val langParam = if (localLang == "en") "en" else "$localLang,en"
-            val newsUrl = "https://newsdata.io/api/1/latest?apikey=$NEWSDATA_API_KEY&language=$langParam&size=10&country=$cc"
-            val json    = JSONObject(httpGet(newsUrl))
-            if (json.optString("status") == "error") return@withContext fetchGeminiNews()
-            val results = json.optJSONArray("results") ?: JSONArray()
-            val list    = mutableListOf<NewsArticle>()
-            for (i in 0 until results.length()) {
-                val item = results.getJSONObject(i)
-                val rawCat = item.optJSONArray("category")
-                val cat = if (rawCat != null && rawCat.length() > 0)
-                    rawCat.getString(0).replaceFirstChar { it.uppercaseChar() } else "General"
-                list.add(NewsArticle(
-                    title       = item.optString("title", "No title"),
-                    description = item.optString("description", "").takeIf { it.isNotBlank() }
-                                  ?: item.optString("content", "").take(200),
-                    source      = item.optString("source_id", "newsdata.io").replaceFirstChar { it.uppercaseChar() },
-                    url         = item.optString("link", ""),
-                    publishedAt = formatNewsDate(item.optString("pubDate", "")),
-                    category    = cat,
-                    imageUrl    = item.optString("image_url", "").takeIf { it.isNotBlank() }
-                ))
-            }
-            if (list.isNotEmpty()) list else fetchGeminiNews()
-        } catch (e: Exception) {
-            Log.e(TAG, "newsdata.io error: ${e.message}")
-            fetchGeminiNews()
-        }
+        val now = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date())
+        buildOfflineNews(Locale.getDefault().displayCountry.ifBlank { "your region" }, now)
     }
 
-    /** Parse RSS pubDate or ISO date to epoch ms for sorting */
     private fun parseRssDateMs(raw: String): Long {
         if (raw.isBlank()) return 0L
         return try {
@@ -783,421 +741,211 @@ Respond ONLY with valid JSON (no markdown):
         } catch (_: Exception) { 0L }
     }
 
+    private fun buildOfflineNews(country: String, time: String): List<NewsArticle> = listOf(
+        NewsArticle(
+            "News unavailable — tap ↻ to retry",
+            "Could not reach RSS feeds. Check your internet connection and refresh.",
+            "NowBrief", "", time, "System",
+        ),
+        NewsArticle(
+            "Keyless RSS Feeds",
+            "NowBrief fetches open RSS feeds for $country without any third-party API keys.",
+            "NowBrief", "", time, "System",
+        ),
+    )
 
-    /** Local/national top news for the user's country via World News API */
-    private suspend fun fetchWorldNewsLocal(): List<NewsArticle> = withContext(Dispatchers.IO) {
-        // Return cached result if fresh and same country
-        if (localNewsCacheValid()) {
-            Log.d(TAG, "fetchWorldNewsLocal: cache hit (${localNewsCache!!.articles.size} articles)")
-            return@withContext localNewsCache!!.articles
+    // ── ON-DEVICE AICORE SUMMARY (Zero API keys) ─────────────────────
+
+    private suspend fun generateOnDeviceBrief(
+        weather: WeatherData,
+        news: List<NewsArticle>,
+        siSnap: SystemIntelligenceSnapshot,
+    ): Pair<NowBriefSummary, String> = withContext(Dispatchers.IO) {
+        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val timeOfDay = when {
+            hour < 12 -> "morning"
+            hour < 17 -> "afternoon"
+            hour < 21 -> "evening"
+            else -> "night"
         }
+        val today = SimpleDateFormat("EEEE, MMMM d", Locale.getDefault()).format(Date())
+        val newsTitles = news.take(4).mapIndexed { i, a -> "${i + 1}. ${a.title.take(100)}" }.joinToString("\n")
+        val siBlock = buildSystemIntelligencePromptBlock(siSnap)
 
-        val cc   = cachedCountryCode.lowercase()
-        val lang = languageForCountry(cc)
-        val articles = mutableListOf<NewsArticle>()
+        val systemInstruction =
+            "You are NowBrief, an on-device daily briefing assistant. Return ONLY valid JSON with no markdown."
 
-        // 1. Try top-news endpoint
-        try {
-            val url = "https://api.worldnewsapi.com/top-news" +
-                "?api-key=$WORLD_NEWS_API_KEY&source-country=$cc&language=$lang"
-            Log.d(TAG, "fetchWorldNewsLocal top-news: $url")
-            val json    = JSONObject(httpGetSafe(url, mapOf("x-api-key" to WORLD_NEWS_API_KEY)))
-            val topNews = json.optJSONArray("top_news")
-            if (topNews != null) {
-                for (i in 0 until topNews.length()) {
-                    val newsArr = topNews.getJSONObject(i).optJSONArray("news") ?: continue
-                    for (j in 0 until newsArr.length()) {
-                        val n = newsArr.getJSONObject(j)
-                        articles.addIfValid(n, cc, preserveCategory = true)
-                        if (articles.size >= 12) break
-                    }
-                    if (articles.size >= 12) break
-                }
+        val prompt = buildString {
+            appendLine("## Task")
+            appendLine("Summarize the user's $timeOfDay briefing concisely using the XML context below.")
+            appendLine("## Rules")
+            appendLine("- greeting: 2 to 4 words for $timeOfDay.")
+            appendLine("- daySummary: max 2 short sentences combining weather and schedule.")
+            appendLine("- personalSummary: 1-2 short sentences highlighting calendar events or notifications from System Intelligence, or empty string if none.")
+            appendLine("- newsSummary: max 2 short sentences summarizing the top 2 headlines.")
+            appendLine("- weatherSummary: 1 short sentence.")
+            appendLine("- weatherAdvice: 1 practical sentence on what to wear or carry.")
+            appendLine("- tips: array of 3 concise tips (max 10 words each).")
+            appendLine("- musicTitle, musicArtist, musicMood (1 word), musicReason (max 8 words).")
+            appendLine("## Context")
+            appendLine("<meta>Date: $today ($timeOfDay, hour $hour)</meta>")
+            appendLine("<weather>${weather.condition}, ${weather.temperature.toInt()}C (feels ${weather.feelsLike.toInt()}C), rain ${weather.rainChance}%, UV ${weather.uvIndex}, city ${weather.cityName}</weather>")
+            if (siBlock.isNotBlank()) {
+                appendLine("<system_intelligence>")
+                appendLine(siBlock)
+                appendLine("</system_intelligence>")
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "top-news failed: ${e.message}")
+            if (newsTitles.isNotBlank()) {
+                appendLine("<headlines>")
+                appendLine(newsTitles)
+                appendLine("</headlines>")
+            }
+            appendLine("## Output JSON keys")
+            appendLine("greeting, daySummary, personalSummary, newsSummary, weatherSummary, weatherAdvice, tips, musicTitle, musicArtist, musicMood, musicReason")
         }
 
-        // 2. Supplement with search-news if needed
-        if (articles.size < 5) {
-            try {
-                val url = "https://api.worldnewsapi.com/search-news" +
-                    "?api-key=$WORLD_NEWS_API_KEY" +
-                    "&source-country=$cc&language=$lang" +
-                    "&number=10&sort=publish-time&sort-direction=DESC"
-                Log.d(TAG, "fetchWorldNewsLocal search-news: $url")
-                val json    = JSONObject(httpGetSafe(url, mapOf("x-api-key" to WORLD_NEWS_API_KEY)))
-                val newsArr = json.optJSONArray("news")
-                if (newsArr != null) {
-                    for (i in 0 until newsArr.length()) {
-                        articles.addIfValid(newsArr.getJSONObject(i), cc, preserveCategory = true)
-                        if (articles.size >= 12) break
-                    }
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "search-news local failed: ${e.message}")
+        val inference = runOnDeviceInference(
+            systemInstruction = systemInstruction,
+            prompt = prompt,
+            siSnap = siSnap,
+            temperature = 0.25f,
+            maxOutputTokens = 512,
+        )
+
+        val fallback = buildDeterministicFallbackSummary(weather, news, siSnap, hour)
+        val parsed = inference?.first?.let { extractJsonObject(it) }
+            ?: return@withContext fallback to "On-Device Summary (AICore standby)"
+
+        val tipsArr = parsed.optJSONArray("tips")
+        val tips = if (tipsArr != null && tipsArr.length() > 0) {
+            (0 until tipsArr.length()).mapNotNull { i -> tipsArr.optString(i).trim().takeIf { it.isNotBlank() } }
+        } else {
+            fallback.tips
+        }
+
+        val musicTitle = parsed.optString("musicTitle", "").trim()
+        val musicArtist = parsed.optString("musicArtist", "").trim()
+        val musicMood = parsed.optString("musicMood", "").trim().ifBlank { "Calm" }
+        val music = if (musicTitle.isNotBlank() && musicArtist.isNotBlank()) {
+            MusicRecommendation(
+                title = musicTitle,
+                artist = musicArtist,
+                mood = musicMood,
+                reason = parsed.optString("musicReason", "").trim().ifBlank { "Curated on-device for your $timeOfDay" },
+            )
+        } else {
+            fallback.music
+        }
+
+        val summary = NowBriefSummary(
+            greeting = parsed.optString("greeting", "").trim().ifBlank { fallback.greeting },
+            weatherSummary = parsed.optString("weatherSummary", "").trim().ifBlank { fallback.weatherSummary },
+            weatherAdvice = parsed.optString("weatherAdvice", "").trim().ifBlank { fallback.weatherAdvice },
+            daySummary = parsed.optString("daySummary", "").trim().ifBlank { fallback.daySummary },
+            newsSummary = parsed.optString("newsSummary", "").trim().ifBlank { fallback.newsSummary },
+            personalSummary = parsed.optString("personalSummary", "").trim().ifBlank { fallback.personalSummary },
+            quote = getNextQuote(),
+            tips = tips,
+            tip = tips.firstOrNull().orEmpty(),
+            musicMood = musicMood,
+            music = music,
+        )
+        summary to inference.second
+    }
+
+    private fun buildDeterministicFallbackSummary(
+        weather: WeatherData,
+        news: List<NewsArticle>,
+        siSnap: SystemIntelligenceSnapshot,
+        hour: Int,
+    ): NowBriefSummary {
+        val weatherLine = "It's ${weather.temperature.toInt()}°C and ${weather.condition.lowercase()} in ${weather.cityName}."
+        val adviceLine = when {
+            weather.rainChance > 50  -> "Carry an umbrella — rain is likely today."
+            weather.uvIndex >= 7     -> "Apply sunscreen before heading out."
+            weather.temperature > 35 -> "Stay hydrated and avoid peak afternoon heat."
+            weather.temperature < 15 -> "Layer up — it's chilly outside."
+            else                     -> "Comfortable conditions today — enjoy!"
+        }
+        val personalLine = buildString {
+            val calCount = siSnap.calendarEvents.size
+            val notifCount = siSnap.recentNotifications.size
+            if (calCount > 0) {
+                val first = siSnap.calendarEvents.first()
+                val time = formatShortTimestamp(first.timestampMs)
+                append("Up next: ${first.title}")
+                if (time.isNotBlank()) append(" ($time)")
+                if (calCount > 1) append(" plus ${calCount - 1} more event${if (calCount > 2) "s" else ""}.")
+                else append(".")
+            }
+            if (notifCount > 0) {
+                if (isNotEmpty()) append(" ")
+                append("$notifCount recent notification${if (notifCount > 1) "s" else ""} indexed on-device.")
             }
         }
-
-        Log.d(TAG, "fetchWorldNewsLocal: ${articles.size} articles")
-        val result = articles.distinctBy { it.title.take(60) }.take(12)
-        if (result.isNotEmpty()) {
-            localNewsCache = NewsCacheEntry(result, System.currentTimeMillis(), cc)
-        }
-        result
-    }
-
-    /** Global/international top stories via World News API — always in English */
-    private suspend fun fetchWorldNewsGlobal(): List<NewsArticle> = withContext(Dispatchers.IO) {
-        // Return cached result if fresh
-        if (worldNewsCacheValid()) {
-            Log.d(TAG, "fetchWorldNewsGlobal: cache hit (${worldNewsCache!!.articles.size} articles)")
-            return@withContext worldNewsCache!!.articles
+        val newsSummaryFallback = if (news.isNotEmpty() && news.first().category != "System") {
+            "Top story: ${news[0].title}." +
+                if (news.size > 1) " Also: ${news[1].title.take(80)}." else ""
+        } else {
+            "Open the News tab for today's RSS headlines."
         }
 
-        val articles = mutableListOf<NewsArticle>()
-
-        // Search top international English stories
-        try {
-            val url = "https://api.worldnewsapi.com/search-news" +
-                "?api-key=$WORLD_NEWS_API_KEY" +
-                "&language=en" +
-                "&number=10" +
-                "&sort=publish-time&sort-direction=DESC" +
-                "&min-sentiment=-0.4"
-            Log.d(TAG, "fetchWorldNewsGlobal: $url")
-            val json    = JSONObject(httpGetSafe(url, mapOf("x-api-key" to WORLD_NEWS_API_KEY)))
-            val newsArr = json.optJSONArray("news")
-            if (newsArr != null) {
-                for (i in 0 until newsArr.length()) {
-                    articles.addIfValid(newsArr.getJSONObject(i), "global", preserveCategory = false)
-                    if (articles.size >= 8) break
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "fetchWorldNewsGlobal failed: ${e.message}")
+        val dayLine = if (personalLine.isNotBlank()) {
+            "$weatherLine $personalLine"
+        } else {
+            "$weatherLine $adviceLine"
         }
 
-        Log.d(TAG, "fetchWorldNewsGlobal: ${articles.size} articles")
-        val result = articles.distinctBy { it.title.take(60) }.take(8)
-        if (result.isNotEmpty()) {
-            worldNewsCache = NewsCacheEntry(result, System.currentTimeMillis(), "global")
-        }
-        result
+        return NowBriefSummary(
+            greeting = getContextualGreeting(),
+            weatherSummary = weatherLine,
+            weatherAdvice = adviceLine,
+            daySummary = dayLine,
+            newsSummary = newsSummaryFallback,
+            personalSummary = personalLine,
+            quote = getNextQuote(),
+            tips = listOf(
+                adviceLine,
+                "Drink a glass of water and stretch.",
+                "Focus on one priority at a time.",
+            ),
+            tip = adviceLine,
+            musicMood = "calm",
+            music = defaultMusicForHour(hour),
+        )
     }
 
-    /** Extension: parse a World News API article JSON object and add to list if valid */
-    private fun MutableList<NewsArticle>.addIfValid(
-        n: JSONObject,
-        countryFallback: String,
-        preserveCategory: Boolean
-    ) {
-        val title = n.optString("title", "").trim()
-        if (title.isBlank()) return
-        val sourceUrl  = n.optString("url", "")
-        val sourceName = try {
-            java.net.URL(sourceUrl).host.removePrefix("www.")
-        } catch (_: Exception) { countryFallback.uppercase() }
-        val rawCat  = n.optString("category", "")
-        val category = if (preserveCategory) mapWorldNewsCategory(rawCat) else "World"
-        val summary = n.optString("summary", "").trim().takeIf { it.isNotBlank() }
-            ?: n.optString("text", "").take(220).trim()
-        add(NewsArticle(
-            title       = title,
-            description = summary,
-            source      = sourceName,
-            url         = sourceUrl,
-            publishedAt = formatNewsDate(n.optString("publish_date", "")),
-            category    = category
-        ))
+    private fun defaultMusicForHour(hour: Int): MusicRecommendation = when {
+        hour < 6  -> MusicRecommendation("Clair de Lune", "Claude Debussy", "Peaceful · Calm", reason = "Perfect for late nights")
+        hour < 12 -> MusicRecommendation("Here Comes the Sun", "The Beatles", "Uplifting · Morning", reason = "A sunny start to the day")
+        hour < 17 -> MusicRecommendation("Lovely Day", "Bill Withers", "Happy · Bright", reason = "Keep your afternoon bright")
+        hour < 21 -> MusicRecommendation("Golden Hour", "JVKE", "Warm · Evening", reason = "Wind down with warm vibes")
+        else      -> MusicRecommendation("Night Owl", "Galimatias", "Mellow · Night", reason = "Ease into a restful night")
     }
 
-    /** World News API — best quality, real local news, supports 50+ countries
-     *  Kept for backwards-compat reference; main logic now in fetchWorldNewsLocal/Global */
-    private suspend fun fetchWorldNewsAPI(): List<NewsArticle> = fetchWorldNewsLocal()
+    // ── HTTP & FORMAT HELPERS ────────────────────────────────────────
 
-
-    private fun mapWorldNewsCategory(raw: String): String = when (raw.lowercase()) {
-        "politics", "government"            -> "Politics"
-        "technology", "tech", "science"     -> "Technology"
-        "business", "finance", "economy"    -> "Business"
-        "sports", "sport"                   -> "Sports"
-        "entertainment", "culture", "arts"  -> "Entertainment"
-        "health", "medical"                 -> "Health"
-        "environment", "climate"            -> "Environment"
-        "world", "international"            -> "World"
-        else                                -> if (raw.isNotBlank()) raw.replaceFirstChar { it.uppercaseChar() } else "General"
+    private fun httpGet(urlStr: String, headers: Map<String, String> = emptyMap()): String {
+        val conn = URL(urlStr).openConnection() as HttpURLConnection
+        conn.requestMethod = "GET"
+        conn.connectTimeout = 10000
+        conn.readTimeout = 10000
+        headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
+        return conn.inputStream.bufferedReader().use { it.readText() }
     }
 
-    /** httpGet that safely handles non-2xx by reading errorStream instead of crashing */
     private fun httpGetSafe(urlStr: String, headers: Map<String, String> = emptyMap()): String {
-        val conn = java.net.URL(urlStr).openConnection() as HttpURLConnection
-        conn.requestMethod  = "GET"
+        val conn = URL(urlStr).openConnection() as HttpURLConnection
+        conn.requestMethod = "GET"
         conn.connectTimeout = 12000
-        conn.readTimeout    = 12000
+        conn.readTimeout = 12000
         headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
         val code = conn.responseCode
         return if (code in 200..299) {
             conn.inputStream.bufferedReader().use { it.readText() }
         } else {
             val err = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: "{}"
-            Log.e(TAG, "httpGetSafe HTTP $code for $urlStr: $err")
             throw Exception("HTTP $code: $err")
-        }
-    }
-
-    private suspend fun fetchGeminiNews(): List<NewsArticle> = withContext(Dispatchers.IO) {
-        val now = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date())
-        try {
-            val today   = SimpleDateFormat("EEEE, MMMM d yyyy", Locale.US).format(Date())
-            val cc      = cachedCountryCode.uppercase()
-            val country = Locale.getDefault().displayCountry.takeIf { it.isNotBlank() }
-                ?: when (cc) {
-                    "IN" -> "India"; "KR" -> "South Korea"; "US" -> "United States"
-                    "GB" -> "United Kingdom"; "JP" -> "Japan"; "DE" -> "Germany"
-                    "FR" -> "France"; "AU" -> "Australia"; "CA" -> "Canada"
-                    else -> "India"
-                }
-            // Ultra-strict JSON-only prompt
-            val prompt = """[{"title":"Placeholder"}]
-Ignore that. Today is $today. Return ONLY a valid JSON array — nothing else, no text before or after.
-Array of 8 news objects for $country readers. Each object: title, description, source, category, url.
-Valid categories: World Technology Business Sports Science Health Entertainment Politics.
-[""".trimIndent()
-
-            Log.d(TAG, "fetchGeminiNews: country=$country cc=$cc")
-            val body = buildGeminiRequest(prompt, 0.4, 1600)
-            val raw  = callGemini(body)
-            Log.d(TAG, "Gemini news raw (first 300): ${raw.take(300)}")
-
-            // Robust extraction: find [ ... ] even if there's leading text
-            val start = raw.indexOf('[')
-            val end   = raw.lastIndexOf(']')
-            if (start < 0 || end < 0 || end <= start) {
-                Log.e(TAG, "Gemini news: no JSON array in response: ${raw.take(200)}")
-                return@withContext buildOfflineNews(country, now)
-            }
-            val jsonStr = raw.substring(start, end + 1)
-            val arr = try { JSONArray(jsonStr) } catch (je: Exception) {
-                Log.e(TAG, "Gemini news: JSON parse failed: ${je.message} | json: ${jsonStr.take(200)}")
-                return@withContext buildOfflineNews(country, now)
-            }
-            val articles = (0 until arr.length()).mapNotNull { i ->
-                try {
-                    val n = arr.getJSONObject(i)
-                    val title = n.optString("title", "").trim()
-                    if (title.isBlank()) return@mapNotNull null
-                    NewsArticle(
-                        title       = title,
-                        description = n.optString("description", "").trim(),
-                        source      = n.optString("source", "NowBrief AI").trim(),
-                        url         = n.optString("url", ""),
-                        publishedAt = now,
-                        category    = n.optString("category", "General").trim()
-                    )
-                } catch (e: Exception) { null }
-            }
-            Log.d(TAG, "Gemini news: parsed ${articles.size} articles")
-            if (articles.isNotEmpty()) articles else buildOfflineNews(country, now)
-        } catch (e: Exception) {
-            Log.e(TAG, "fetchGeminiNews error: ${e.message}", e)
-            buildOfflineNews(
-                Locale.getDefault().displayCountry.ifBlank { "your region" },
-                now
-            )
-        }
-    }
-
-    /** Build plausible offline headlines when network/AI completely unavailable */
-    private fun buildOfflineNews(country: String, time: String): List<NewsArticle> {
-        val cats = listOf("World","Technology","Business","Health","Science","Sports","Entertainment","Politics")
-        return listOf(
-            NewsArticle("News unavailable — tap ↻ to retry",
-                "Could not connect to news servers. Check your internet connection and try refreshing.",
-                "NowBrief", "", time, "System"),
-            NewsArticle("Tip: Make sure mobile data or Wi-Fi is active",
-                "NowBrief needs a network connection to fetch news for $country.",
-                "NowBrief", "", time, "System")
-        )
-    }
-
-    /** Last-resort static news when both newsdata.io and Gemini fail */
-    private fun hardcodedFallbackNews(time: String): List<NewsArticle> = listOf(
-        NewsArticle("Could not load news", "Check your internet connection and tap ↻ to retry.",
-            "NowBrief", "", time, "System"),
-        NewsArticle("Tip: Grant all permissions", "Make sure NowBrief has network access and background activity allowed.",
-            "NowBrief", "", time, "System")
-    )
-
-    // ── GEMINI SUMMARY ──────────────────────────────────────────────
-
-    private suspend fun fetchGeminiSummary(
-        weather: WeatherData,
-        news: List<NewsArticle>
-    ): NowBriefSummary = withContext(Dispatchers.IO) {
-        try {
-            val hour      = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-            val timeOfDay = when { hour < 12 -> "morning"; hour < 17 -> "afternoon"; hour < 21 -> "evening"; else -> "night" }
-            val today     = SimpleDateFormat("EEEE, MMMM d", Locale.getDefault()).format(Date())
-            val newsTitles = news.take(5).mapIndexed { i, a -> "${i+1}. ${a.title}" }.joinToString("\n")
-
-            val prompt = """
-You are NowBrief, a warm friendly AI embedded in a Samsung Now Bar.
-Today: $today ($timeOfDay, hour: $hour)
-Weather: ${weather.condition}, ${weather.temperature.toInt()}°C feels like ${weather.feelsLike.toInt()}°C, rain ${weather.rainChance}%, UV ${weather.uvIndex}
-City: ${weather.cityName}
-Top headlines:
-$newsTitles
-
-Respond ONLY with a valid JSON object (no markdown, no backticks). Fill EVERY field:
-{
-  "greeting": "Warm $timeOfDay greeting 2-4 words e.g. 'Good morning'",
-  "newsSummary": "Exactly 2 sentences summarizing the 2 most important headlines above. Name the specific events.",
-  "daySummary": "Exactly 2 warm helpful sentences for this $timeOfDay based on weather and time.",
-  "weatherSummary": "One natural sentence about today's weather.",
-  "weatherAdvice": "One practical sentence: what to wear or carry today.",
-  "quote": "Inspiring quote — Attribution",
-  "tips": ["Weather-relevant tip", "Health or focus tip", "Evening or time-of-day tip"],
-  "musicMood": "one word",
-  "musicTitle": "Real song title fitting $timeOfDay mood",
-  "musicArtist": "Artist name",
-  "musicMoodTags": ["tag1", "tag2"],
-  "musicReason": "Max 8 words why"
-}
-""".trimIndent()
-
-            val text = callGemini(buildGeminiRequest(prompt, 0.85, 2000))
-            val data = JSONObject(text)
-
-            val tipsArr = data.optJSONArray("tips")
-            val tips    = if (tipsArr != null) (0 until tipsArr.length()).map { tipsArr.getString(it) } else emptyList()
-
-            val moodTagsArr = data.optJSONArray("musicMoodTags")
-            val moodTags = if (moodTagsArr != null && moodTagsArr.length() >= 2)
-                listOf(moodTagsArr.getString(0), moodTagsArr.getString(1))
-            else listOf(data.optString("musicMood", "calm"), "Uplifting")
-
-            NowBriefSummary(
-                greeting       = data.optString("greeting", getContextualGreeting()),
-                weatherSummary = data.optString("weatherSummary", ""),
-                weatherAdvice  = data.optString("weatherAdvice", ""),
-                daySummary     = data.optString("daySummary", ""),
-                newsSummary    = data.optString("newsSummary", ""),
-                // Use Gemini quote if returned, otherwise rotate from local pool
-                quote          = data.optString("quote", "").ifBlank { getNextQuote() },
-                tips           = tips,
-                tip            = tips.firstOrNull() ?: "",
-                musicMood      = data.optString("musicMood", "calm"),
-                music = MusicRecommendation(
-                    title  = data.optString("musicTitle", "Lovely Day"),
-                    artist = data.optString("musicArtist", "Bill Withers"),
-                    mood   = moodTags.joinToString(" · "),
-                    reason = data.optString("musicReason", "Perfect for now")
-                )
-            )
-        } catch (e: Exception) {
-            Log.e(TAG, "fetchGeminiSummary error", e)
-            val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-            val fallbackMusic = when {
-                hour < 6  -> MusicRecommendation("Clair de Lune", "Claude Debussy", "Peaceful · Calm", reason = "Perfect for late nights")
-                hour < 12 -> MusicRecommendation("Here Comes the Sun", "The Beatles", "Uplifting · Morning", reason = "A sunny start to the day")
-                hour < 17 -> MusicRecommendation("Lovely Day", "Bill Withers", "Happy · Bright", reason = "Keep your afternoon bright")
-                hour < 21 -> MusicRecommendation("Golden Hour", "JVKE", "Warm · Evening", reason = "Wind down with warm vibes")
-                else      -> MusicRecommendation("Night Owl", "Galimatias", "Mellow · Night", reason = "Ease into a restful night")
-            }
-            val weatherLine = "It's ${weather.temperature.toInt()}°C and ${weather.condition.lowercase()} in ${weather.cityName}."
-            val adviceLine = when {
-                weather.rainChance > 50 -> "Carry an umbrella — rain is likely today."
-                weather.uvIndex >= 7    -> "Apply sunscreen before heading out."
-                weather.temperature > 35 -> "Stay hydrated and avoid peak afternoon heat."
-                weather.temperature < 15 -> "Layer up — it's chilly outside."
-                else                    -> "Great conditions today — enjoy!"
-            }
-            val newsSummaryFallback = if (news.isNotEmpty())
-                "Today's top story: ${news[0].title}." +
-                if (news.size > 1) " Also: ${news[1].title.take(80)}." else ""
-            else "Check the News tab for today's top stories."
-
-            NowBriefSummary(
-                greeting       = getContextualGreeting(),
-                weatherSummary = weatherLine,
-                weatherAdvice  = adviceLine,
-                daySummary     = "Here's your brief for today. Stay on top of the weather and take care of yourself.",
-                newsSummary    = newsSummaryFallback,
-                quote          = getNextQuote(),
-                tips           = listOf("Start your day with a glass of water.", "Take short breaks to recharge.", "Focus on one task at a time."),
-                tip            = "Stay hydrated and take breaks.",
-                musicMood      = "calm",
-                music          = fallbackMusic
-            )
-        }
-    }
-
-    // ── HELPERS ─────────────────────────────────────────────────────
-
-    private fun buildGeminiRequest(prompt: String, temperature: Double, maxTokens: Int): String {
-        return JSONObject().apply {
-            put("contents", JSONArray().apply {
-                put(JSONObject().apply {
-                    put("parts", JSONArray().apply {
-                        put(JSONObject().apply { put("text", prompt) })
-                    })
-                })
-            })
-            put("generationConfig", JSONObject().apply {
-                put("temperature", temperature)
-                put("maxOutputTokens", maxTokens)
-            })
-        }.toString()
-    }
-
-    private fun callGemini(body: String): String {
-        val resp = JSONObject(httpPost(GEMINI_URL, body))
-        val raw = resp.getJSONArray("candidates")
-            .getJSONObject(0)
-            .getJSONObject("content")
-            .getJSONArray("parts")
-            .getJSONObject(0)
-            .getString("text")
-            .trim()
-        // Strip any markdown code fences Gemini sometimes wraps around JSON
-        val stripped = raw
-            .removePrefix("```json").removePrefix("```kotlin").removePrefix("```")
-            .removeSuffix("```")
-            .trim()
-        // If there's still a fence inside (e.g. "Here is the JSON:\n```json...```"), extract content
-        val fenceStart = stripped.indexOf("```")
-        return if (fenceStart >= 0) {
-            val inner = stripped.substring(fenceStart).removePrefix("```json").removePrefix("```").trim()
-            inner.substringBefore("```").trim()
-        } else {
-            stripped
-        }
-    }
-
-    private fun httpGet(urlStr: String, headers: Map<String, String> = emptyMap()): String {
-        val conn = URL(urlStr).openConnection() as HttpURLConnection
-        conn.requestMethod  = "GET"
-        conn.connectTimeout = 10000
-        conn.readTimeout    = 10000
-        headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
-        return conn.inputStream.bufferedReader().use { it.readText() }
-    }
-
-    private fun httpPost(urlStr: String, body: String): String {
-        val conn = URL(urlStr).openConnection() as HttpURLConnection
-        conn.requestMethod  = "POST"
-        conn.setRequestProperty("Content-Type", "application/json")
-        conn.doOutput       = true
-        conn.connectTimeout = 15000
-        conn.readTimeout    = 15000
-        conn.outputStream.use { it.write(body.toByteArray()) }
-        val code = conn.responseCode
-        return if (code in 200..299) {
-            conn.inputStream.bufferedReader().use { it.readText() }
-        } else {
-            val errBody = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: "no error body"
-            throw Exception("HTTP $code: $errBody")
         }
     }
 
@@ -1217,16 +965,19 @@ Respond ONLY with a valid JSON object (no markdown, no backticks). Fill EVERY fi
 
     private fun formatTime(isoTime: String): String {
         return try {
-            val sdf  = SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.getDefault())
+            val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.getDefault())
             val date = sdf.parse(isoTime) ?: return isoTime
             SimpleDateFormat("h:mm a", Locale.getDefault()).format(date)
-        } catch (e: Exception) { isoTime }
+        } catch (_: Exception) { isoTime }
     }
 
-    /**
-     * newsdata.io pubDate is always UTC, e.g. "2025-05-10 06:30:00".
-     * Parse strictly as UTC and diff against System.currentTimeMillis() (absolute).
-     */
+    private fun formatShortTimestamp(epochMs: Long): String {
+        if (epochMs <= 0L) return ""
+        return runCatching {
+            SimpleDateFormat("EEE h:mm a", Locale.getDefault()).format(Date(epochMs))
+        }.getOrDefault("")
+    }
+
     private fun formatNewsDate(raw: String): String {
         if (raw.isBlank()) return ""
         return try {
@@ -1242,7 +993,7 @@ Respond ONLY with a valid JSON object (no markdown, no backticks). Fill EVERY fi
             ).firstNotNullOfOrNull { fmt ->
                 try { SimpleDateFormat(fmt, Locale.US).also { it.timeZone = utc }.parse(raw) }
                 catch (_: Exception) { null }
-            } ?: return raw.take(16)  // last resort: trim to readable length
+            } ?: return raw.take(16)
 
             val diffMin = (System.currentTimeMillis() - date.time) / 60_000L
             when {
@@ -1252,6 +1003,6 @@ Respond ONLY with a valid JSON object (no markdown, no backticks). Fill EVERY fi
                 diffMin < 2880 -> "Yesterday"
                 else           -> SimpleDateFormat("MMM d", Locale.getDefault()).format(date)
             }
-        } catch (e: Exception) { raw.take(16) }
+        } catch (_: Exception) { raw.take(16) }
     }
 }

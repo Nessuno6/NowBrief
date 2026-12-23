@@ -15,8 +15,10 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.background
@@ -84,8 +86,12 @@ import me.zhanghai.compose.preference.TwoTargetPreference
 import com.kakao.taxi.BuildConfig
 import com.kakao.taxi.R
 import com.kakao.taxi.LocalGlassBackdrop
+import com.kakao.taxi.ai.AiCoreAvailability
+import com.kakao.taxi.data.model.SiConnectionStatus
 import com.kakao.taxi.data.repository.NetworkRepository
+import com.kakao.taxi.si.SystemIntelligenceClient
 import com.kakao.taxi.ui.theme.PixelPulseTheme
+import com.kakao.taxi.updater.GitHubUpdater
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -160,12 +166,13 @@ class SettingsActivity : ComponentActivity() {
                                 .fillMaxSize()
                                 .padding(paddingValues)
                         ) {
+                            item { IntelligenceSection(viewModel) }
                             item { GeneralSection(viewModel) }
                             item { HealthSourceSection(viewModel) }
                             item { NotificationSection(viewModel) }
                             item { OverlaySection(viewModel) }
                             item { BackgroundSection(viewModel) }
-                            item { AboutSection() }
+                            item { AboutSection(viewModel) }
                             item {
                                 Spacer(modifier = Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
                             }
@@ -1056,21 +1063,97 @@ fun NotificationSection(viewModel: SettingsViewModel) {
 }
 
 @Composable
-fun AboutSection() {
+fun IntelligenceSection(viewModel: SettingsViewModel) {
+    val view = LocalView.current
+    val aiCoreStatus by viewModel.aiCoreStatus.collectAsState()
+    val siSnapshot by viewModel.siSnapshot.collectAsState()
+    val siPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { viewModel.refreshIntelligence() }
+
+    PreferenceCategory(title = { Text("On-Device AI & System Intelligence") })
+    Preference(
+        title = { Text("Android AICore (Gemini Nano)") },
+        summary = {
+            val detail = when (aiCoreStatus.availability) {
+                AiCoreAvailability.READY -> "${aiCoreStatus.label} · 100% on-device, zero API keys"
+                AiCoreAvailability.DOWNLOADABLE -> "${aiCoreStatus.label} · Tap to download"
+                AiCoreAvailability.DOWNLOADING -> aiCoreStatus.label
+                else -> "${aiCoreStatus.label} · Falls back to System Intelligence / local summary"
+            }
+            Text(detail)
+        },
+        onClick = {
+            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            if (aiCoreStatus.availability == AiCoreAvailability.DOWNLOADABLE) {
+                viewModel.downloadAiCoreModel()
+            } else {
+                viewModel.refreshIntelligence()
+            }
+        }
+    )
+    Preference(
+        title = { Text("System Intelligence App Link") },
+        summary = {
+            val detail = when (siSnapshot.status) {
+                SiConnectionStatus.CONNECTED ->
+                    "Connected (${siSnapshot.stats?.totalItems ?: 0} indexed items) · Tap to open System Intelligence"
+                SiConnectionStatus.PERMISSION_REQUIRED ->
+                    "Tap to grant ACCESS_INDEXED_FILES permission"
+                SiConnectionStatus.LOCKED_IN_SI ->
+                    "Blocked by Zero-Trust Privacy lock · Tap to open System Intelligence and approve NowBrief"
+                SiConnectionStatus.NOT_INSTALLED ->
+                    "System Intelligence (com.nessuno6.systemintelligence) is not installed"
+            }
+            Text(detail)
+        },
+        onClick = {
+            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            when (siSnapshot.status) {
+                SiConnectionStatus.PERMISSION_REQUIRED ->
+                    siPermissionLauncher.launch(SystemIntelligenceClient.PERMISSION_ACCESS_INDEXED_FILES)
+                SiConnectionStatus.LOCKED_IN_SI, SiConnectionStatus.CONNECTED ->
+                    viewModel.openSystemIntelligenceApp()
+                SiConnectionStatus.NOT_INSTALLED ->
+                    viewModel.refreshIntelligence()
+            }
+        }
+    )
+}
+
+@Composable
+fun AboutSection(viewModel: SettingsViewModel) {
     val view = LocalView.current
     val uriHandler = LocalUriHandler.current
     val backdrop = LocalGlassBackdrop.current
+    val updateStatus by viewModel.manualUpdateStatus.collectAsState()
     PreferenceCategory(title = { Text(stringResource(R.string.settings_category_about)) })
     Preference(
         title = { Text(stringResource(R.string.settings_app_version)) },
         summary = { Text(BuildConfig.VERSION_NAME) }
     )
     Preference(
-        title = { Text(stringResource(R.string.settings_github)) },
-        summary = { Text("github.com/MukulBolt9/xz/releases") },
+        title = { Text("Check for Updates") },
+        summary = { Text(updateStatus ?: "Auto-checks GitHub Releases every 24h · Tap to check now") },
         onClick = {
             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-            uriHandler.openUri("https://github.com/MukulBolt9/xz/releases/")
+            viewModel.checkForUpdatesNow()
+        }
+    )
+    Preference(
+        title = { Text(stringResource(R.string.settings_github)) },
+        summary = { Text("github.com/${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO}/releases") },
+        onClick = {
+            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            uriHandler.openUri(GitHubUpdater.repoReleasesUrl)
+        }
+    )
+    Preference(
+        title = { Text("Upstream Project (Apache 2.0)") },
+        summary = { Text("Forked from MukulBolt9/xz — migrated to on-device AICore & System Intelligence") },
+        onClick = {
+            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            uriHandler.openUri("https://github.com/MukulBolt9/xz")
         }
     )
     // Real upstream LiquidButton — credit for the liquid-glass nav bar / toggles /
