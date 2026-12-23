@@ -1,0 +1,13 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Solid person silhouette (exact Samsung Communication glyph) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,4.8 A3.8,3.8 0 1,1 12,12.4 A3.8,3.8 0 1,1 12,4.8 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M5.2,18.8 C5.2,15.6 8.2,13.8 12,13.8 C15.8,13.8 18.8,15.6 18.8,18.8 C18.8,19.5 18.3,20 17.6,20 L6.4,20 C5.7,20 5.2,19.5 5.2,18.8 Z" />
+</vector>

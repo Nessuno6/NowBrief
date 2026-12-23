@@ -21,7 +21,18 @@ enum class BriefCategory(val key: String, val label: String) {
     ;
 
     companion object {
-        val defaultEnabledKeys: Set<String> = entries.map { it.key }.toSet()
+        /**
+         * Opt-in categories disabled by default so the brief stays focused:
+         * - TEXT_MESSAGES & COMMUNICATION duplicate normal Android notifications.
+         * - SMART_HOME is noisy unless the user actually connects smart appliances.
+         * All 17 categories remain toggleable anytime in "Content to include".
+         */
+        val optInOnlyKeys: Set<String> = setOf(
+            TEXT_MESSAGES.key,
+            COMMUNICATION.key,
+            SMART_HOME.key,
+        )
+        val defaultEnabledKeys: Set<String> = entries.map { it.key }.toSet() - optInOnlyKeys
     }
 }
 
@@ -47,6 +58,7 @@ data class CustomBriefCard(
     val leadText: String,
     val body: String,
     val schedule: CustomCardSchedule = CustomCardSchedule.ALWAYS,
+    val actionUrl: String = "",
 )
 
 data class AppScreenUsage(

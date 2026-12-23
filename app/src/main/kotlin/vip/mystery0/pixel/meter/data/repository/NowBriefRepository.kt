@@ -706,12 +706,14 @@ JSON keys: quote, musicTitle, musicArtist, musicMoodTags (array of 2 words), mus
         val link: String,
         val pubDate: String,
         val source: String,
+        val sourceDomain: String,
         val category: String,
+        val imageUrl: String?,
     )
 
     private fun fetchRss(url: String, defaultCategory: String, sourceName: String): List<RssItem> {
         return try {
-            val xml = httpGetSafe(url, mapOf("User-Agent" to "NowBriefApp/3.2 RSS reader"))
+            val xml = httpGetSafe(url, mapOf("User-Agent" to "NowBriefApp/3.6 RSS reader"))
             parseRssXml(xml, defaultCategory, sourceName)
         } catch (e: Exception) {
             Log.w(TAG, "RSS fetch failed $url: ${e.message}")
@@ -730,9 +732,21 @@ JSON keys: quote, musicTitle, musicArtist, musicMoodTags (array of 2 words), mus
                 ?.replace(Regex("<[^>]+>"), "")
                 ?.trim() ?: ""
         }
-        fun attrOrTag(block: String, tag: String, attr: String): String {
-            val attrVal = Regex("""<$tag[^>]*$attr=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(block)?.groupValues?.get(1) ?: ""
-            return attrVal.ifBlank { tag(block, tag) }
+        fun attrOrTag(block: String, tagName: String, attr: String): String {
+            val attrVal = Regex("""<$tagName[^>]*$attr=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(block)?.groupValues?.get(1) ?: ""
+            return attrVal.ifBlank { tag(block, tagName) }
+        }
+        fun extractImageUrl(block: String): String? {
+            val patterns = listOf(
+                Regex("""<media:thumbnail[^>]*url=["']([^"']+)["']""", RegexOption.IGNORE_CASE),
+                Regex("""<media:content[^>]*url=["']([^"']+)["']""", RegexOption.IGNORE_CASE),
+                Regex("""<enclosure[^>]*url=["']([^"']+\.(?:jpg|jpeg|png|webp)[^"']*)["']""", RegexOption.IGNORE_CASE),
+            )
+            for (p in patterns) {
+                val found = p.find(block)?.groupValues?.get(1)?.replace("&amp;", "&")?.trim()
+                if (!found.isNullOrBlank() && found.startsWith("http")) return found
+            }
+            return null
         }
 
         for (match in itemPattern.findAll(xml)) {
@@ -742,13 +756,53 @@ JSON keys: quote, musicTitle, musicArtist, musicMoodTags (array of 2 words), mus
             val desc = tag(block, "description").ifBlank { tag(block, "summary") }.ifBlank { tag(block, "content") }.take(300)
             val date = tag(block, "pubDate").ifBlank { tag(block, "published") }.ifBlank { tag(block, "updated") }
             val cat = tag(block, "category").ifBlank { defaultCategory }
-            val src = sourceName.ifBlank {
-                try { URL(link).host.removePrefix("www.") } catch (_: Exception) { "rss" }
+
+            // Google News RSS includes <source url="https://www.bbc.co.uk">BBC News</source>
+            val rssSourceTag = tag(block, "source")
+            val rssSourceUrl = Regex("""<source[^>]*url=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(block)?.groupValues?.get(1).orEmpty()
+            val domainHost = runCatching {
+                URL(rssSourceUrl.ifBlank { link }).host.removePrefix("www.").removePrefix("feeds.").lowercase()
+            }.getOrDefault("")
+            val prettySource = rssSourceTag.ifBlank {
+                sourceName.takeIf { it.isNotBlank() && !it.startsWith("Google News") } ?: prettyPublisherName(domainHost)
             }
-            items.add(RssItem(title, desc, link, date, src, cat.replaceFirstChar { it.uppercaseChar() }))
+            val cleanTitle = if (rssSourceTag.isNotBlank() && title.endsWith(" - $rssSourceTag")) {
+                title.removeSuffix(" - $rssSourceTag").trim()
+            } else title
+
+            items.add(
+                RssItem(
+                    title = cleanTitle,
+                    description = desc,
+                    link = link,
+                    pubDate = date,
+                    source = prettySource.ifBlank { domainHost.ifBlank { "News" } },
+                    sourceDomain = domainHost,
+                    category = cat.replaceFirstChar { it.uppercaseChar() },
+                    imageUrl = extractImageUrl(block),
+                )
+            )
             if (items.size >= 8) break
         }
         return items
+    }
+
+    private fun prettyPublisherName(domain: String): String = when {
+        domain.contains("bbc.") -> "BBC News"
+        domain.contains("ansa.it") -> "ANSA"
+        domain.contains("repubblica.it") -> "la Repubblica"
+        domain.contains("corriere.it") -> "Corriere"
+        domain.contains("npr.org") -> "NPR"
+        domain.contains("techcrunch.com") -> "TechCrunch"
+        domain.contains("theguardian.com") -> "The Guardian"
+        domain.contains("nytimes.com") -> "NY Times"
+        domain.contains("spiegel.de") -> "Der Spiegel"
+        domain.contains("lemonde.fr") -> "Le Monde"
+        domain.contains("elpais.com") -> "El País"
+        domain.contains("abc.net.au") -> "ABC News"
+        domain.contains("cbc.ca") -> "CBC News"
+        domain.contains("nhk.or.jp") -> "NHK World"
+        else -> domain.substringBefore('.').replaceFirstChar { it.uppercaseChar() }
     }
 
     private fun RssItem.toArticle() = NewsArticle(
@@ -758,6 +812,9 @@ JSON keys: quote, musicTitle, musicArtist, musicMoodTags (array of 2 words), mus
         url = link,
         publishedAt = formatNewsDate(pubDate),
         category = category,
+        imageUrl = imageUrl,
+        sourceDomain = sourceDomain,
+        faviconUrl = sourceDomain.takeIf { it.isNotBlank() }?.let { "https://www.google.com/s2/favicons?sz=64&domain=$it" },
     )
 
     private suspend fun fetchNews(): List<NewsArticle> = withContext(Dispatchers.IO) {
@@ -874,7 +931,8 @@ JSON keys: quote, musicTitle, musicArtist, musicMoodTags (array of 2 words), mus
 
         val fallback = buildDeterministicFallbackSummary(weather, news, siSnap, hour)
         if (inference == null) {
-            return@withContext fallback to "On-Device Summary (AICore standby)"
+            val enrichedFallback = fallback.copy(music = fallback.music?.let { enrichMusicForSpotify(it) })
+            return@withContext enrichedFallback to "On-Device Summary (AICore standby)"
         }
 
         val rawText = inference.first
@@ -899,7 +957,7 @@ JSON keys: quote, musicTitle, musicArtist, musicMoodTags (array of 2 words), mus
         val songRaw = lineValue("SONG")
         val tipLine = lineValue("TIP")
 
-        val music = if (songRaw.contains(" - ")) {
+        val rawMusic = if (songRaw.contains(" - ")) {
             val parts = songRaw.split(" - ", limit = 2)
             MusicRecommendation(
                 title = parts[0].trim(),
@@ -910,6 +968,7 @@ JSON keys: quote, musicTitle, musicArtist, musicMoodTags (array of 2 words), mus
         } else {
             fallback.music
         }
+        val music = rawMusic?.let { enrichMusicForSpotify(it) }
 
         val summary = NowBriefSummary(
             greeting = vibeLine.ifBlank { fallback.greeting },
@@ -995,11 +1054,82 @@ JSON keys: quote, musicTitle, musicArtist, musicMoodTags (array of 2 words), mus
     }
 
     private fun defaultMusicForHour(hour: Int): MusicRecommendation = when {
-        hour < 6  -> MusicRecommendation("Clair de Lune", "Claude Debussy", "Peaceful · Calm", reason = "Perfect for late nights")
-        hour < 12 -> MusicRecommendation("Here Comes the Sun", "The Beatles", "Uplifting · Morning", reason = "A sunny start to the day")
-        hour < 17 -> MusicRecommendation("Lovely Day", "Bill Withers", "Happy · Bright", reason = "Keep your afternoon bright")
-        hour < 21 -> MusicRecommendation("Golden Hour", "JVKE", "Warm · Evening", reason = "Wind down with warm vibes")
-        else      -> MusicRecommendation("Night Owl", "Galimatias", "Mellow · Night", reason = "Ease into a restful night")
+        hour < 6  -> MusicRecommendation(
+            title = "Clair de Lune",
+            artist = "Claude Debussy",
+            mood = "Peaceful · Calm",
+            reason = "Perfect for late nights",
+            spotifyUri = "spotify:track:17y7m21x98n1P8dI9J2q5p",
+            spotifyWebUrl = "https://open.spotify.com/track/17y7m21x98n1P8dI9J2q5p",
+        )
+        hour < 12 -> MusicRecommendation(
+            title = "Here Comes the Sun",
+            artist = "The Beatles",
+            mood = "Uplifting · Morning",
+            reason = "A sunny start to the day",
+            spotifyUri = "spotify:track:6dGnYIeXmHdcikdzNNDMm2",
+            spotifyWebUrl = "https://open.spotify.com/track/6dGnYIeXmHdcikdzNNDMm2",
+        )
+        hour < 17 -> MusicRecommendation(
+            title = "Lovely Day",
+            artist = "Bill Withers",
+            mood = "Happy · Bright",
+            reason = "Keep your afternoon bright",
+            spotifyUri = "spotify:track:0bRXwKfigvpKZUurwqAlEh",
+            spotifyWebUrl = "https://open.spotify.com/track/0bRXwKfigvpKZUurwqAlEh",
+        )
+        hour < 21 -> MusicRecommendation(
+            title = "Golden Hour",
+            artist = "JVKE",
+            mood = "Warm · Evening",
+            reason = "Wind down with warm vibes",
+            spotifyUri = "spotify:track:5odlY52u43F5BjByhxg7wg",
+            spotifyWebUrl = "https://open.spotify.com/track/5odlY52u43F5BjByhxg7wg",
+        )
+        else      -> MusicRecommendation(
+            title = "Night Owl",
+            artist = "Galimatias",
+            mood = "Mellow · Night",
+            reason = "Ease into a restful night",
+            spotifyUri = "spotify:search:Night%20Owl%20Galimatias",
+            spotifyWebUrl = "https://open.spotify.com/search/Night%20Owl%20Galimatias",
+        )
+    }
+
+    /**
+     * Enriches any MusicRecommendation (curated or Gemini Nano-generated) with:
+     * 1. Real album artwork via keyless Spotify oEmbed (if direct Spotify URL) or keyless iTunes Search API.
+     * 2. Direct Spotify URI & open.spotify.com link so tapping opens straight in Spotify.
+     */
+    private fun enrichMusicForSpotify(rec: MusicRecommendation): MusicRecommendation {
+        val encQuery = runCatching { java.net.URLEncoder.encode("${rec.title} ${rec.artist}", "UTF-8") }.getOrDefault(rec.title)
+        val uri = rec.spotifyUri.ifBlank { "spotify:search:$encQuery" }
+        val webUrl = rec.spotifyWebUrl.ifBlank { "https://open.spotify.com/search/$encQuery" }
+
+        var artwork = rec.thumbnailUrl
+        if (artwork.isNullOrBlank() && webUrl.contains("/track/")) {
+            artwork = runCatching {
+                val enc = java.net.URLEncoder.encode(webUrl, "UTF-8")
+                val json = JSONObject(httpGetSafe("https://open.spotify.com/oembed?url=$enc"))
+                json.optString("thumbnail_url", "").takeIf { it.startsWith("http") }
+            }.getOrNull()
+        }
+        if (artwork.isNullOrBlank()) {
+            artwork = runCatching {
+                val json = JSONObject(httpGetSafe("https://itunes.apple.com/search?term=$encQuery&entity=song&limit=1"))
+                val results = json.optJSONArray("results")
+                if (results != null && results.length() > 0) {
+                    results.getJSONObject(0).optString("artworkUrl100", "")
+                        .replace("100x100bb", "300x300bb")
+                        .takeIf { it.startsWith("http") }
+                } else null
+            }.getOrNull()
+        }
+        return rec.copy(
+            thumbnailUrl = artwork,
+            spotifyUri = uri,
+            spotifyWebUrl = webUrl,
+        )
     }
 
     // ── HTTP & FORMAT HELPERS ────────────────────────────────────────

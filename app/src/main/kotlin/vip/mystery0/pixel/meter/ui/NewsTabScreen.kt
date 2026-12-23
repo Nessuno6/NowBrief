@@ -1,5 +1,7 @@
 package com.kakao.taxi.ui
 
+import android.net.Uri
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -7,11 +9,17 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -101,34 +109,72 @@ private fun NewsArticleCard(
     modifier: Modifier = Modifier,
 ) {
     val c = OneUi.colors
+    val thumb = rememberRemoteBitmap(article.imageUrl)
+    val hostLink = article.sourceDomain.ifBlank {
+        runCatching { Uri.parse(article.url).host?.removePrefix("www.").orEmpty() }.getOrDefault("")
+    }
     OneUiCardGroup(
         modifier.recoilClickable(RecoilKind.Card, OneUiShapes.Card, enabled = article.url.isNotBlank(), onClick = onClick)
     ) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(article.category, style = OneUi.type.caption.copy(fontWeight = FontWeight.SemiBold), color = c.accent)
+        Row(
+            Modifier.fillMaxWidth().padding(18.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    NewsPublisherBadge(
+                        source = article.source,
+                        domain = article.sourceDomain,
+                        faviconUrl = article.faviconUrl,
+                        sizeDp = 20,
+                    )
+                    Text(
+                        article.source,
+                        style = OneUi.type.caption.copy(fontWeight = FontWeight.SemiBold),
+                        color = c.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (article.publishedAt.isNotBlank()) {
+                        Text("· ${article.publishedAt}", style = OneUi.type.caption, color = c.onSurfaceTertiary, maxLines = 1)
+                    }
+                }
                 Text(
-                    listOf(article.source, article.publishedAt).filter { it.isNotBlank() }.joinToString(" · "),
-                    style = OneUi.type.caption,
-                    color = c.onSurfaceTertiary,
-                    maxLines = 1,
+                    article.title,
+                    style = OneUi.type.listPrimary.copy(fontWeight = FontWeight.Medium),
+                    color = c.onSurface,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (article.description.isNotBlank()) {
+                    Text(
+                        article.description,
+                        style = OneUi.type.listSecondary,
+                        color = c.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (hostLink.isNotBlank()) {
+                    Text(
+                        "$hostLink ↗",
+                        style = OneUi.type.caption.copy(fontWeight = FontWeight.Medium),
+                        color = c.accent,
+                        maxLines = 1,
+                    )
+                }
             }
-            Text(
-                article.title,
-                style = OneUi.type.listPrimary.copy(fontWeight = FontWeight.Medium),
-                color = c.onSurface,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (article.description.isNotBlank()) {
-                Text(
-                    article.description,
-                    style = OneUi.type.listSecondary,
-                    color = c.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+            if (thumb != null) {
+                Image(
+                    bitmap = thumb.asImageBitmap(),
+                    contentDescription = article.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(68.dp).clip(RoundedCornerShape(16.dp)),
                 )
             }
         }

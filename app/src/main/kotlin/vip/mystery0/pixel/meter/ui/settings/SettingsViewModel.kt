@@ -101,8 +101,9 @@ class SettingsViewModel(
         leadText: String,
         body: String,
         schedule: com.kakao.taxi.data.model.CustomCardSchedule = com.kakao.taxi.data.model.CustomCardSchedule.ALWAYS,
+        actionUrl: String = "",
     ) {
-        viewModelScope.launch { dataStoreRepo.addCustomBriefCard(title, leadText, body, schedule) }
+        viewModelScope.launch { dataStoreRepo.addCustomBriefCard(title, leadText, body, schedule, actionUrl) }
     }
 
     fun deleteCustomBriefCard(id: String) {

@@ -57,6 +57,8 @@ import com.kakao.taxi.data.BriefMoment
 import com.kakao.taxi.data.RelevantBriefCard
 import com.kakao.taxi.data.model.BesDeviceBattery
 import com.kakao.taxi.data.model.BriefState
+import com.kakao.taxi.data.model.CustomBriefCard
+import com.kakao.taxi.data.model.MusicRecommendation
 import com.kakao.taxi.data.model.NewsArticle
 import com.kakao.taxi.data.model.SiConnectionStatus
 import com.kakao.taxi.data.model.SiContextItem
@@ -98,6 +100,8 @@ data class BriefCardActions(
     val onOpenMaps: (String) -> Unit,
     val onOpenYouTubeSearch: (String) -> Unit,
     val onCopyNanoBananaPrompt: (String) -> Unit,
+    val onOpenSpotify: (MusicRecommendation) -> Unit,
+    val onOpenCustomAction: (String) -> Unit,
     val onDismissForToday: (String) -> Unit,
 )
 
@@ -129,14 +133,11 @@ fun RelevantBriefBlock(
         )
         when (card) {
             is RelevantBriefCard.Custom -> {
-                FrostedBriefCard(onClick = actions.onOpenContentToInclude) {
-                    Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(card.card.title, style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = OneUi.colors.onSurface)
-                        if (card.card.body.isNotBlank()) {
-                            Text(card.card.body, style = OneUi.type.body, color = OneUi.colors.onSurfaceVariant)
-                        }
-                    }
-                }
+                CustomBriefActionCard(
+                    card = card.card,
+                    onOpenAction = { url -> actions.onOpenCustomAction(url) },
+                    onEdit = actions.onOpenContentToInclude,
+                )
             }
             is RelevantBriefCard.Sleep -> {
                 SleepScoreBriefCard(sleep = card.breakdown, onOpenDetail = actions.onOpenVitalsDetail)
@@ -227,7 +228,7 @@ fun RelevantBriefBlock(
                 HeadlinesBriefCard(state = state, onOpenArticle = actions.onOpenArticle, onOpenAllNews = actions.onOpenNewsDetail)
             }
             is RelevantBriefCard.Music -> {
-                MusicAndFocusBriefCard(state = state)
+                SpotifyMusicBriefCard(state = state, onOpenSpotify = actions.onOpenSpotify)
             }
             is RelevantBriefCard.YouTube -> {
                 YouTubeBriefCard(picks = state.telemetry.youtubePicks, onSelectPick = { actions.onOpenYouTubeSearch(it.query) })
@@ -1013,7 +1014,112 @@ private fun GalleryStoriesBriefCard(photos: List<SiContextItem>) {
     }
 }
 
-// ─── HEADLINES ────────────────────────────────────────────────────────
+// ─── CUSTOM BRIEF CARD (with direct Spotify / URL launch + oEmbed art!) ──
+@Composable
+private fun CustomBriefActionCard(
+    card: CustomBriefCard,
+    onOpenAction: (String) -> Unit,
+    onEdit: () -> Unit,
+) {
+    val c = OneUi.colors
+    val hasAction = card.actionUrl.isNotBlank()
+    val isSpotify = hasAction && RemoteImageCache.isSpotifyLink(card.actionUrl)
+    var spotifyThumbUrl by remember(card.actionUrl) { mutableStateOf<String?>(null) }
+    LaunchedEffect(card.actionUrl) {
+        if (isSpotify) {
+            spotifyThumbUrl = RemoteImageCache.resolveSpotifyOEmbedThumbnail(card.actionUrl)
+        }
+    }
+    val thumbBmp = rememberRemoteBitmap(spotifyThumbUrl)
+
+    FrostedBriefCard(
+        onClick = { if (hasAction) onOpenAction(card.actionUrl) else onEdit() }
+    ) {
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (isSpotify) {
+                    Box(
+                        Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFF1DB954).copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (thumbBmp != null) {
+                            Image(thumbBmp.asImageBitmap(), card.title, contentScale = ContentScale.Crop, modifier = Modifier.size(48.dp))
+                        } else {
+                            SpotifyBrandBadge(sizeDp = 28)
+                        }
+                    }
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(card.title, style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = c.onSurface)
+                    if (card.body.isNotBlank()) {
+                        Text(card.body, style = OneUi.type.body, color = c.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                CardCornerActionDot(onClick = { if (hasAction) onOpenAction(card.actionUrl) else onEdit() })
+            }
+            if (hasAction) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (isSpotify) SpotifyBrandBadge(sizeDp = 16)
+                    Text(
+                        text = if (isSpotify) "Open directly in Spotify ↗" else "Open link ↗",
+                        style = OneUi.type.caption.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (isSpotify) Color(0xFF1DB954) else c.accent,
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ─── PUBLISHER FAVICON / BRANDED ICON + HEADLINES CARD ────────────────
+@Composable
+fun NewsPublisherBadge(
+    source: String,
+    domain: String,
+    faviconUrl: String?,
+    sizeDp: Int = 22,
+) {
+    val bmp = rememberRemoteBitmap(faviconUrl)
+    val lower = "$source $domain".lowercase()
+    val (bgColor, abbr) = when {
+        lower.contains("bbc") -> Color(0xFFBB1919) to "BBC"
+        lower.contains("ansa") -> Color(0xFF0055A4) to "AN"
+        lower.contains("repubblica") -> Color(0xFF1A3A6C) to "R"
+        lower.contains("corriere") -> Color(0xFF0D2C54) to "C"
+        lower.contains("npr") -> Color(0xFF1D1D1F) to "NPR"
+        lower.contains("techcrunch") -> Color(0xFF0A9E01) to "TC"
+        lower.contains("guardian") -> Color(0xFF052962) to "G"
+        lower.contains("nytimes") || lower.contains("ny times") -> Color(0xFF121212) to "NYT"
+        lower.contains("spiegel") -> Color(0xFFE64415) to "SP"
+        lower.contains("lemonde") || lower.contains("le monde") -> Color(0xFF1F2937) to "LM"
+        lower.contains("elpais") || lower.contains("el país") -> Color(0xFF00599C) to "EP"
+        else -> OneUi.colors.accent to source.take(2).uppercase()
+    }
+    Box(
+        Modifier
+            .size(sizeDp.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (bmp != null) OneUiGray.G01 else bgColor),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (bmp != null) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = source,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(sizeDp.dp),
+            )
+        } else {
+            Text(
+                text = abbr,
+                style = OneUi.type.caption.copy(fontSize = if (abbr.length >= 3) 8.sp else 10.sp, fontWeight = FontWeight.Bold),
+                color = OneUiGray.G01,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
 @Composable
 private fun HeadlinesBriefCard(state: BriefState, onOpenArticle: (NewsArticle) -> Unit, onOpenAllNews: () -> Unit) {
     val c = OneUi.colors
@@ -1025,40 +1131,162 @@ private fun HeadlinesBriefCard(state: BriefState, onOpenArticle: (NewsArticle) -
             }
             if (state.summary.newsSummary.isNotBlank()) Text(state.summary.newsSummary, style = OneUi.type.body, color = c.onSurfaceVariant)
             state.news.take(3).forEach { article ->
+                val thumb = rememberRemoteBitmap(article.imageUrl)
                 HorizontalDivider(thickness = 0.5.dp, color = c.divider)
-                Column(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
                         .recoilClickable(RecoilKind.List, RoundedCornerShape(12.dp), enabled = article.url.isNotBlank()) { onOpenArticle(article) }
                         .padding(vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text(article.title, style = OneUi.type.body.copy(fontWeight = FontWeight.Medium), color = c.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(listOf(article.source, article.publishedAt).filter { it.isNotBlank() }.joinToString(" · "), style = OneUi.type.caption, color = c.onSurfaceTertiary)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            NewsPublisherBadge(
+                                source = article.source,
+                                domain = article.sourceDomain,
+                                faviconUrl = article.faviconUrl,
+                                sizeDp = 20,
+                            )
+                            Text(
+                                text = article.source,
+                                style = OneUi.type.caption.copy(fontWeight = FontWeight.SemiBold),
+                                color = c.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (article.publishedAt.isNotBlank()) {
+                                Text("· ${article.publishedAt}", style = OneUi.type.caption, color = c.onSurfaceTertiary, maxLines = 1)
+                            }
+                        }
+                        Text(
+                            article.title,
+                            style = OneUi.type.body.copy(fontWeight = FontWeight.Medium),
+                            color = c.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val hostLink = article.sourceDomain.ifBlank {
+                            runCatching { Uri.parse(article.url).host?.removePrefix("www.").orEmpty() }.getOrDefault("")
+                        }
+                        if (hostLink.isNotBlank()) {
+                            Text(
+                                text = "$hostLink ↗",
+                                style = OneUi.type.caption.copy(fontWeight = FontWeight.Medium),
+                                color = c.accent,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    if (thumb != null) {
+                        Image(
+                            bitmap = thumb.asImageBitmap(),
+                            contentDescription = article.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)),
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-// ─── MUSIC & FOCUS ────────────────────────────────────────────────────
+// ─── SPOTIFY DIRECT MUSIC CARD (real album artwork + direct launch!) ──
 @Composable
-private fun MusicAndFocusBriefCard(state: BriefState) {
+private fun SpotifyBrandBadge(sizeDp: Int = 24) {
+    Canvas(Modifier.size(sizeDp.dp)) {
+        val r = size.minDimension / 2f
+        drawCircle(Color(0xFF1DB954), radius = r)
+        val stroke = size.minDimension * 0.095f
+        val cx = size.width / 2f
+        // Three iconic Spotify arcs
+        listOf(
+            Triple(0.36f, 0.28f, 0.72f),
+            Triple(0.52f, 0.31f, 0.69f),
+            Triple(0.67f, 0.35f, 0.65f),
+        ).forEach { (yFrac, xStartFrac, xEndFrac) ->
+            val y = size.height * yFrac
+            drawLine(
+                color = OneUiGray.G100,
+                start = Offset(size.width * xStartFrac, y + stroke * 0.35f),
+                end = Offset(size.width * xEndFrac, y - stroke * 0.2f),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SpotifyMusicBriefCard(
+    state: BriefState,
+    onOpenSpotify: (MusicRecommendation) -> Unit,
+) {
     val c = OneUi.colors
+    val music = state.summary.music ?: return
+    val albumArt = rememberRemoteBitmap(music.thumbnailUrl)
     val checkedSteps = remember { mutableStateMapOf<Int, Boolean>() }
-    FrostedBriefCard {
+
+    FrostedBriefCard(onClick = { onOpenSpotify(music) }) {
         Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Music and podcasts", style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = c.onSurface)
-            state.summary.music?.let { m ->
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Box(Modifier.size(40.dp).background(Color(0xFF8852F6).copy(alpha = 0.16f), CircleShape), contentAlignment = Alignment.Center) {
-                        Icon(painterResource(R.drawable.oui_ic_audio_media_note), null, tint = Color(0xFF8852F6), modifier = Modifier.size(20.dp))
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text(m.title, style = OneUi.type.body.copy(fontWeight = FontWeight.SemiBold), color = c.onSurface)
-                        Text("${m.artist} · ${m.mood}", style = OneUi.type.caption, color = c.accent)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SpotifyBrandBadge(sizeDp = 22)
+                    Text("Spotify", style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = c.onSurface)
+                }
+                CardCornerActionDot(onClick = { onOpenSpotify(music) })
+            }
+
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Box(
+                    Modifier
+                        .size(58.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Brush.linearGradient(listOf(Color(0xFF1DB954), Color(0xFF15803D)))),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (albumArt != null) {
+                        Image(
+                            bitmap = albumArt.asImageBitmap(),
+                            contentDescription = music.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(58.dp),
+                        )
+                    } else {
+                        Icon(painterResource(R.drawable.oui_ic_audio_media_note), null, tint = OneUiGray.G01, modifier = Modifier.size(26.dp))
                     }
                 }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        music.title,
+                        style = OneUi.type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
+                        color = c.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        music.artist,
+                        style = OneUi.type.listSecondary,
+                        color = c.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        "${music.mood} · Play on Spotify ↗",
+                        style = OneUi.type.caption.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color(0xFF1DB954),
+                        maxLines = 1,
+                    )
+                }
             }
+
             val focus = state.summary.focus
             if (focus != null && focus.goal.isNotBlank()) {
                 HorizontalDivider(thickness = 0.5.dp, color = c.divider)
@@ -1096,8 +1324,8 @@ private fun YouTubeBriefCard(picks: List<YouTubePick>, onSelectPick: (YouTubePic
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Box(Modifier.size(34.dp).clip(CircleShape).background(Color(0xFFFF1E1E).copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
-                        Icon(painterResource(R.drawable.oui_subscreen_notification_icon_open_app), null, tint = Color(0xFFFF1E1E), modifier = Modifier.size(16.dp))
+                    Box(Modifier.size(34.dp).clip(CircleShape).background(OneUiGray.G01), contentAlignment = Alignment.Center) {
+                        Icon(painterResource(R.drawable.nb_cat_youtube), null, tint = Color.Unspecified, modifier = Modifier.size(22.dp))
                     }
                     Column(Modifier.weight(1f)) {
                         Text(pick.title, style = OneUi.type.body.copy(fontWeight = FontWeight.Medium), color = c.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)

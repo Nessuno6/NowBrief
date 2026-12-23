@@ -1,6 +1,7 @@
 package com.kakao.taxi.ui
 
 import android.Manifest
+import android.app.SearchManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -8,6 +9,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.MediaStore
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -309,6 +311,12 @@ fun NowBriefRoot(
             Toast.makeText(context, "Prompt copied — paste into Gemini or Nano Banana", Toast.LENGTH_SHORT).show()
             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://gemini.google.com/app"))) }
         },
+        onOpenSpotify = { music ->
+            launchSpotifyDirectly(context, music)
+        },
+        onOpenCustomAction = { url ->
+            launchCustomActionDirectly(context, url)
+        },
         onDismissForToday = { key ->
             scope.launch { dataStoreRepo.dismissBriefCardForToday(key) }
         },
@@ -590,7 +598,9 @@ fun NowBriefRoot(
     if (showCustomCardsDialog) {
         CustomCardsManagerDialog(
             cards = customCards,
-            onAddCard = { title, lead, body, sched -> scope.launch { dataStoreRepo.addCustomBriefCard(title, lead, body, sched) } },
+            onAddCard = { title, lead, body, sched, actionUrl ->
+                scope.launch { dataStoreRepo.addCustomBriefCard(title, lead, body, sched, actionUrl) }
+            },
             onDeleteCard = { id -> scope.launch { dataStoreRepo.deleteCustomBriefCard(id) } },
             onDismiss = { showCustomCardsDialog = false },
         )
@@ -631,4 +641,97 @@ fun NowBriefRoot(
             }
         }
     }
+}
+
+private const val SPOTIFY_PACKAGE = "com.spotify.music"
+
+private fun isSpotifyInstalled(context: Context): Boolean = runCatching {
+    context.packageManager.getPackageInfo(SPOTIFY_PACKAGE, 0)
+    true
+}.getOrDefault(false)
+
+private fun launchSpotifyDirectly(context: Context, music: com.kakao.taxi.data.model.MusicRecommendation) {
+    val spotifyInstalled = isSpotifyInstalled(context)
+    val directTrackUri = music.spotifyUri.takeIf {
+        it.startsWith("spotify:track:", true) ||
+            it.startsWith("spotify:playlist:", true) ||
+            it.startsWith("spotify:album:", true)
+    }
+
+    if (spotifyInstalled) {
+        // 1. Direct spotify:track / playlist / album URI straight into Spotify app
+        if (!directTrackUri.isNullOrBlank()) {
+            val opened = runCatching {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(directTrackUri)).apply {
+                    setPackage(SPOTIFY_PACKAGE)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (opened) return
+        }
+
+        // 2. For dynamic AI-proposed songs, ask Spotify directly to play/search the exact track
+        val query = "${music.title} ${music.artist}".trim()
+        val played = runCatching {
+            val intent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                setPackage(SPOTIFY_PACKAGE)
+                putExtra(MediaStore.EXTRA_MEDIA_FOCUS, MediaStore.Audio.Media.ENTRY_CONTENT_TYPE)
+                putExtra(MediaStore.EXTRA_MEDIA_TITLE, music.title)
+                putExtra(MediaStore.EXTRA_MEDIA_ARTIST, music.artist)
+                putExtra(SearchManager.QUERY, query)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (played) return
+
+        // 3. Fallback: Spotify native search URI
+        val searched = runCatching {
+            val uri = music.spotifyUri.ifBlank { "spotify:search:${Uri.encode(query)}" }
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uri)).apply {
+                setPackage(SPOTIFY_PACKAGE)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (searched) return
+    }
+
+    // 4. Web fallback if Spotify app is not installed
+    val webUrl = music.spotifyWebUrl.ifBlank {
+        "https://open.spotify.com/search/${Uri.encode("${music.title} ${music.artist}".trim())}"
+    }
+    runCatching { CustomTabsIntent.Builder().build().launchUrl(context, webUrl.toUri()) }
+        .onFailure { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, webUrl.toUri())) } }
+}
+
+private fun launchCustomActionDirectly(context: Context, rawUrl: String) {
+    val clean = rawUrl.trim()
+    if (clean.isBlank()) return
+    if (RemoteImageCache.isSpotifyLink(clean)) {
+        val nativeUri = RemoteImageCache.toSpotifyNativeUri(clean)
+        if (isSpotifyInstalled(context) && nativeUri != null) {
+            val opened = runCatching {
+                context.startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse(nativeUri)).apply {
+                        setPackage(SPOTIFY_PACKAGE)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                )
+                true
+            }.getOrDefault(false)
+            if (opened) return
+        }
+        val web = RemoteImageCache.toSpotifyWebUrl(clean) ?: clean
+        runCatching { CustomTabsIntent.Builder().build().launchUrl(context, web.toUri()) }
+            .onFailure { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, web.toUri())) } }
+        return
+    }
+    val normalized = if (clean.contains("://") || clean.startsWith("spotify:", true)) clean else "https://$clean"
+    runCatching { CustomTabsIntent.Builder().build().launchUrl(context, normalized.toUri()) }
+        .onFailure { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, normalized.toUri())) } }
 }

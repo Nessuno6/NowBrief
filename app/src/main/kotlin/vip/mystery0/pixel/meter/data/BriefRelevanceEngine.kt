@@ -301,7 +301,7 @@ object BriefRelevanceEngine {
                             val isImminent = minsUntil != null && minsUntil in 0..120
                             val n = remainingToday.size
                             val lead = when {
-                                isImminent && minsUntil!! <= 5 -> "Starting now: ${nextTimed.title}."
+                                isImminent && minsUntil <= 5 -> "Starting now: ${nextTimed.title}."
                                 isImminent -> "Coming up in $minsUntil min: ${nextTimed.title}."
                                 moment == BriefMoment.MORNING && n == 1 -> "You have 1 event today."
                                 moment == BriefMoment.MORNING -> "You have $n events on your schedule today."

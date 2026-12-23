@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Solid upright airplane (exact Samsung Travel glyph) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M13.3,10.2 L13.3,5.4 C13.3,4.35 12.72,3.5 12,3.5 C11.28,3.5 10.7,4.35 10.7,5.4 L10.7,10.2 L4.5,13.9 L4.5,15.7 L10.7,13.8 L10.7,17.8 L8.7,19.2 L8.7,20.5 L12,19.6 L15.3,20.5 L15.3,19.2 L13.3,17.8 L13.3,13.8 L19.5,15.7 L19.5,13.9 Z" />
+</vector>

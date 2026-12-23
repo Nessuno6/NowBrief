@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Solid rounded speech bubble (exact Samsung Text messages glyph) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,4.5 C7.3,4.5 3.6,7.6 3.6,11.5 C3.6,13.6 4.7,15.5 6.4,16.8 L5.3,20.1 L9.1,18.2 C10,18.4 11,18.5 12,18.5 C16.7,18.5 20.4,15.4 20.4,11.5 C20.4,7.6 16.7,4.5 12,4.5 Z" />
+</vector>

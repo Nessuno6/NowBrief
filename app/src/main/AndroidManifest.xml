@@ -210,6 +210,18 @@
         <!-- Required for System Intelligence & Better Ecosystem Services ContentProvider visibility -->
         <package android:name="com.nessuno6.systemintelligence" />
         <package android:name="com.deangelis.betterecosystemservices" />
+        <!-- Required for direct Spotify deep-linking & smart home detection -->
+        <package android:name="com.spotify.music" />
+        <package android:name="com.samsung.android.oneconnect" />
+        <package android:name="com.google.android.apps.chromecast.app" />
+        <package android:name="io.homeassistant.companion.android" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="spotify" />
+        </intent>
+        <intent>
+            <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
+        </intent>
         <intent>
             <action android:name="androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE" />
         </intent>

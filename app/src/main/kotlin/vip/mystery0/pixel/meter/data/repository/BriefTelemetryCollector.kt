@@ -396,7 +396,10 @@ class BriefTelemetryCollector(
     companion object {
         private val MESSAGE_KEYWORDS = listOf("whatsapp", "telegram", "messages", "sms", "signal", "messenger", "discord", "slack", "chat", "dm")
         private val COMM_KEYWORDS = listOf("missed call", "call", "gmail", "email", "mail", "outlook", "phone", "voicemail", "contact")
-        private val SMARTHOME_KEYWORDS = listOf("smartthings", "google home", "thermostat", "vacuum", "camera", "doorbell", "ring", "hue", "washer", "dryer", "air purifier", "smart home", "lock")
+        private val SMARTHOME_KEYWORDS = listOf(
+            "smartthings", "google home", "home assistant", "thermostat", "robot vacuum",
+            "doorbell", "philips hue", "washer finished", "dryer finished", "air purifier", "smart home", "smart plug",
+        )
         private val CAR_COMPANION_KEYWORDS = listOf("android auto", "tesla", "mybmw", "bluelink", "kia connect", "fordpass", "uconnect", "mercedes me", "myaudi", "volkswagen", "parking", "ev charging", "fuel level")
         private val TRAVEL_KEYWORDS = listOf("flight", "boarding", "airport", "train", "trenitalia", "italo", "hotel", "check-in", "booking", "airbnb", "gate", "reservation", "itinerary")
         private val CAR_KEYWORDS = listOf("car", "auto", "bmw", "audi", "mercedes", "tesla", "vw", "ford", "toyota", "honda", "hyundai", "kia", "fiat", "jeep", "mazda", "handsfree", "uconnect", "sync", "mbux", "carplay")

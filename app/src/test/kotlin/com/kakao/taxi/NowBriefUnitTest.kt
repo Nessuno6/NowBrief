@@ -301,4 +301,29 @@ class NowBriefUnitTest {
         )
         assertTrue(shownCards.any { it is RelevantBriefCard.CarInfo })
     }
+
+    @Test
+    fun `noisy conversation and smart home categories are opt-in by default`() {
+        assertFalse(BriefCategory.TEXT_MESSAGES.key in BriefCategory.defaultEnabledKeys)
+        assertFalse(BriefCategory.COMMUNICATION.key in BriefCategory.defaultEnabledKeys)
+        assertFalse(BriefCategory.SMART_HOME.key in BriefCategory.defaultEnabledKeys)
+        assertTrue(BriefCategory.WEATHER.key in BriefCategory.defaultEnabledKeys)
+        assertTrue(BriefCategory.EVENTS_TASKS.key in BriefCategory.defaultEnabledKeys)
+        assertTrue(BriefCategory.NEWS.key in BriefCategory.defaultEnabledKeys)
+        assertTrue(BriefCategory.MUSIC_PODCASTS.key in BriefCategory.defaultEnabledKeys)
+    }
+
+    @Test
+    fun `spotify url and native uri conversion works cleanly`() {
+        assertTrue(com.kakao.taxi.ui.RemoteImageCache.isSpotifyLink("https://open.spotify.com/track/6dGnYIeXmHdcikdzNNDMm2?si=abc"))
+        assertTrue(com.kakao.taxi.ui.RemoteImageCache.isSpotifyLink("spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"))
+        assertEquals(
+            "spotify:track:6dGnYIeXmHdcikdzNNDMm2",
+            com.kakao.taxi.ui.RemoteImageCache.toSpotifyNativeUri("https://open.spotify.com/intl-it/track/6dGnYIeXmHdcikdzNNDMm2?si=xyz"),
+        )
+        assertEquals(
+            "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M",
+            com.kakao.taxi.ui.RemoteImageCache.toSpotifyWebUrl("spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"),
+        )
+    }
 }

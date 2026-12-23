@@ -1,0 +1,13 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Rising sun over rounded horizon bar (exact Samsung Now Brief Custom Cards glyph) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M6.5,14 A5.5,5.5 0 0,1 17.5,14 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M4,15.5 C3.45,15.5 3,15.95 3,16.5 C3,17.05 3.45,17.5 4,17.5 L20,17.5 C20.55,17.5 21,17.05 21,16.5 C21,15.95 20.55,15.5 20,15.5 Z" />
+</vector>

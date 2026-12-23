@@ -117,6 +117,7 @@ class DataStoreRepository(private val dataStore: DataStore<Preferences>) {
 
         // Samsung Now Brief "Content to include" categories + Custom cards + BES consent + daily dismissals
         val KEY_DISABLED_BRIEF_CATEGORIES = stringSetPreferencesKey("key_disabled_brief_categories")
+        val KEY_ENABLED_OPTIN_BRIEF_CATEGORIES = stringSetPreferencesKey("key_enabled_optin_brief_categories")
         val KEY_CUSTOM_BRIEF_CARDS = stringPreferencesKey("key_custom_brief_cards")
         val KEY_BES_BATTERY_CONSENT = booleanPreferencesKey("key_bes_battery_consent")
         val KEY_DISMISSED_CARDS_DATE = stringPreferencesKey("key_dismissed_cards_date")
@@ -811,14 +812,21 @@ class DataStoreRepository(private val dataStore: DataStore<Preferences>) {
 
     val enabledBriefCategories: Flow<Set<String>> = dataStore.data.map { prefs ->
         val disabled = prefs[KEY_DISABLED_BRIEF_CATEGORIES].orEmpty()
-        BriefCategory.defaultEnabledKeys - disabled
+        val optedIn = prefs[KEY_ENABLED_OPTIN_BRIEF_CATEGORIES].orEmpty()
+        (BriefCategory.defaultEnabledKeys - disabled) + optedIn
     }
 
     suspend fun setBriefCategoryEnabled(categoryKey: String, enabled: Boolean) {
         dataStore.edit { p ->
-            val currentDisabled = p[KEY_DISABLED_BRIEF_CATEGORIES].orEmpty().toMutableSet()
-            if (enabled) currentDisabled.remove(categoryKey) else currentDisabled.add(categoryKey)
-            p[KEY_DISABLED_BRIEF_CATEGORIES] = currentDisabled
+            if (categoryKey in BriefCategory.optInOnlyKeys) {
+                val optedIn = p[KEY_ENABLED_OPTIN_BRIEF_CATEGORIES].orEmpty().toMutableSet()
+                if (enabled) optedIn.add(categoryKey) else optedIn.remove(categoryKey)
+                p[KEY_ENABLED_OPTIN_BRIEF_CATEGORIES] = optedIn
+            } else {
+                val currentDisabled = p[KEY_DISABLED_BRIEF_CATEGORIES].orEmpty().toMutableSet()
+                if (enabled) currentDisabled.remove(categoryKey) else currentDisabled.add(categoryKey)
+                p[KEY_DISABLED_BRIEF_CATEGORIES] = currentDisabled
+            }
         }
     }
 
@@ -857,6 +865,7 @@ class DataStoreRepository(private val dataStore: DataStore<Preferences>) {
         leadText: String,
         body: String,
         schedule: com.kakao.taxi.data.model.CustomCardSchedule = com.kakao.taxi.data.model.CustomCardSchedule.ALWAYS,
+        actionUrl: String = "",
     ) {
         dataStore.edit { p ->
             val existing = parseCustomCards(p[KEY_CUSTOM_BRIEF_CARDS].orEmpty()).toMutableList()
@@ -867,6 +876,7 @@ class DataStoreRepository(private val dataStore: DataStore<Preferences>) {
                     leadText = leadText.trim().ifBlank { "Your custom brief note." },
                     body = body.trim(),
                     schedule = schedule,
+                    actionUrl = actionUrl.trim(),
                 )
             )
             p[KEY_CUSTOM_BRIEF_CARDS] = serializeCustomCards(existing)
@@ -894,6 +904,7 @@ class DataStoreRepository(private val dataStore: DataStore<Preferences>) {
                     leadText = o.optString("leadText", "Your custom brief note."),
                     body = o.optString("body", ""),
                     schedule = com.kakao.taxi.data.model.CustomCardSchedule.fromKey(o.optString("schedule", "always")),
+                    actionUrl = o.optString("actionUrl", "").trim(),
                 )
             }
         }.getOrDefault(emptyList())
@@ -909,6 +920,7 @@ class DataStoreRepository(private val dataStore: DataStore<Preferences>) {
                     put("leadText", c.leadText)
                     put("body", c.body)
                     put("schedule", c.schedule.key)
+                    if (c.actionUrl.isNotBlank()) put("actionUrl", c.actionUrl)
                 }
             )
         }

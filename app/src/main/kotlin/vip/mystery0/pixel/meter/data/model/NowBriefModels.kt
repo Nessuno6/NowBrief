@@ -35,7 +35,9 @@ data class NewsArticle(
     val url: String,
     val publishedAt: String,
     val category: String = "General",
-    val imageUrl: String? = null
+    val imageUrl: String? = null,
+    val sourceDomain: String = "",
+    val faviconUrl: String? = null,
 )
 
 data class MusicRecommendation(
@@ -43,7 +45,9 @@ data class MusicRecommendation(
     val artist: String,
     val mood: String,
     val thumbnailUrl: String? = null,
-    val reason: String
+    val reason: String,
+    val spotifyUri: String = "",
+    val spotifyWebUrl: String = "",
 )
 
 data class DailyFocus(
