@@ -334,4 +334,180 @@ class NowBriefUnitTest {
         engine.close()
         assertFalse(engine.isModelLoaded)
     }
+
+    @Test
+    fun `all-day events stored at UTC midnight are recognized as all-day`() {
+        val utcMidnight = Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+            set(2026, Calendar.DECEMBER, 26, 0, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val holiday = SiContextItem(
+            id = "h1",
+            type = "CALENDAR",
+            title = "St. Stephen's Day",
+            subtitle = "2026-12-26 01:00 • Holidays in Italy",
+            timestampMs = utcMidnight,
+        )
+        assertTrue(BriefRelevanceEngine.isAllDayTimestamp(holiday))
+
+        val timedMeeting = SiContextItem(
+            id = "m1",
+            type = "CALENDAR",
+            title = "Team Sync",
+            subtitle = "Room 3",
+            timestampMs = utcMidnight + 10 * 3_600_000L + 30 * 60_000L,
+        )
+        assertFalse(BriefRelevanceEngine.isAllDayTimestamp(timedMeeting))
+    }
+
+    @Test
+    fun `health stats show across afternoon and night and setup card appears when missing permission`() {
+        val midAfternoonHealth = HealthConnectRepository.HealthSnapshot(steps = 5_200L)
+        val afternoonCards = BriefRelevanceEngine.selectRelevantCards(
+            state = BriefState(),
+            health = midAfternoonHealth,
+            enabledCategories = BriefCategory.defaultEnabledKeys,
+            customCards = emptyList(),
+            hourOfDay = 15,
+            dayOfWeek = Calendar.WEDNESDAY,
+        )
+        assertTrue(afternoonCards.any { it is RelevantBriefCard.Energy })
+
+        val nightCards = BriefRelevanceEngine.selectRelevantCards(
+            state = BriefState(),
+            health = midAfternoonHealth,
+            enabledCategories = BriefCategory.defaultEnabledKeys,
+            customCards = emptyList(),
+            hourOfDay = 23,
+            dayOfWeek = Calendar.WEDNESDAY,
+        )
+        assertTrue(nightCards.any { it is RelevantBriefCard.Energy })
+
+        val setupCards = BriefRelevanceEngine.selectRelevantCards(
+            state = BriefState(),
+            health = HealthConnectRepository.HealthSnapshot(),
+            enabledCategories = BriefCategory.defaultEnabledKeys,
+            customCards = emptyList(),
+            hourOfDay = 14,
+            dayOfWeek = Calendar.WEDNESDAY,
+            hcAvailable = true,
+            hcPermissionsGranted = false,
+            samsungHealthInstalled = true,
+        )
+        assertTrue(setupCards.any { it is RelevantBriefCard.HealthSetup })
+    }
+
+    @Test
+    fun `night shows next alarm card or weeknight missing-alarm reminder`() {
+        val cal = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 23, 23, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val nowMs = cal.timeInMillis
+        val alarmMs = nowMs + 8L * 3_600_000L
+
+        val withAlarmState = BriefState(
+            telemetry = BriefExtendedTelemetry(
+                nextAlarm = com.kakao.taxi.data.model.NextAlarmSnapshot(triggerTimeMs = alarmMs, isSet = true),
+            )
+        )
+        val withAlarmCards = BriefRelevanceEngine.selectRelevantCards(
+            state = withAlarmState,
+            health = null,
+            enabledCategories = BriefCategory.defaultEnabledKeys,
+            customCards = emptyList(),
+            nowMs = nowMs,
+            hourOfDay = 23,
+            dayOfWeek = Calendar.WEDNESDAY,
+        )
+        val alarmCard = withAlarmCards.filterIsInstance<RelevantBriefCard.NextAlarm>().firstOrNull()
+        assertNotNull(alarmCard)
+        assertTrue(alarmCard!!.isSet)
+
+        val noAlarmCards = BriefRelevanceEngine.selectRelevantCards(
+            state = BriefState(),
+            health = null,
+            enabledCategories = BriefCategory.defaultEnabledKeys,
+            customCards = emptyList(),
+            nowMs = nowMs,
+            hourOfDay = 23,
+            dayOfWeek = Calendar.WEDNESDAY,
+        )
+        val missingCard = noAlarmCards.filterIsInstance<RelevantBriefCard.NextAlarm>().firstOrNull()
+        assertNotNull(missingCard)
+        assertFalse(missingCard!!.isSet)
+    }
+
+    @Test
+    fun `focus tasks and audio brief script include active user content`() {
+        val task = com.kakao.taxi.data.model.BriefTaskItem("t1", "Call dentist", done = false)
+        val state = BriefState(
+            summary = com.kakao.taxi.data.model.NowBriefSummary(
+                daySummary = "Calm sunny afternoon ahead.",
+                focus = com.kakao.taxi.data.model.DailyFocus(goal = "Ship NowBrief update", steps = "Run tests. Tag release."),
+            ),
+            weather = com.kakao.taxi.data.model.WeatherData(cityName = "Turin", condition = "Clear", temperature = 12.0, highTemp = 15.0, lowTemp = 4.0),
+        )
+        val cards = BriefRelevanceEngine.selectRelevantCards(
+            state = state,
+            health = HealthConnectRepository.HealthSnapshot(steps = 4500L),
+            enabledCategories = BriefCategory.defaultEnabledKeys,
+            customCards = emptyList(),
+            hourOfDay = 14,
+            dayOfWeek = Calendar.WEDNESDAY,
+            tasks = listOf(task),
+        )
+        assertTrue(cards.any { it is RelevantBriefCard.FocusAndTasks })
+        assertTrue(cards.any { it is RelevantBriefCard.DailyRecap })
+
+        val script = com.kakao.taxi.ai.BriefAudioPlayer.buildSpokenScript(
+            heroTitle = "Good afternoon",
+            heroSubtitle = "Bright skies today.",
+            cards = cards,
+            state = state,
+            health = HealthConnectRepository.HealthSnapshot(steps = 4500L),
+        )
+        assertTrue(script.contains("Good afternoon"))
+        assertTrue(script.contains("Turin"))
+        assertTrue(script.contains("4500 steps"))
+    }
+
+    @Test
+    fun `official Samsung Health energyScore and sleepScore surface even with zero steps`() {
+        val shOnlyHealth = HealthConnectRepository.HealthSnapshot(
+            energyScore = 88,
+            sleepScore = 91,
+            sleep = HealthConnectRepository.SleepResult(
+                primary = HealthConnectRepository.SleepStageBreakdown(
+                    totalMinutes = 470,
+                    actualMinutes = 450,
+                    deepMinutes = 95,
+                    remMinutes = 105,
+                    lightMinutes = 250,
+                    awakMinutes = 20,
+                    efficiency = 96,
+                    sessionStart = null,
+                    sessionEnd = null,
+                    hasStageData = true,
+                    officialSleepScore = 91,
+                ),
+                mode = HealthConnectRepository.SleepDisplayMode.YESTERDAY_NIGHT,
+            ),
+            source = "samsung_health",
+        )
+        val cards = BriefRelevanceEngine.selectRelevantCards(
+            state = BriefState(),
+            health = shOnlyHealth,
+            enabledCategories = BriefCategory.defaultEnabledKeys,
+            customCards = emptyList(),
+            hourOfDay = 8,
+            dayOfWeek = Calendar.THURSDAY,
+        )
+        val sleepCard = cards.filterIsInstance<RelevantBriefCard.Sleep>().firstOrNull()
+        val energyCard = cards.filterIsInstance<RelevantBriefCard.Energy>().firstOrNull()
+        assertNotNull(sleepCard)
+        assertNotNull(energyCard)
+        assertEquals(91, sleepCard!!.breakdown.officialSleepScore)
+        assertTrue(energyCard!!.leadSentence.contains("88"))
+    }
 }

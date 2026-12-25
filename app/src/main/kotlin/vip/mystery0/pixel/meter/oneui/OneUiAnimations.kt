@@ -30,12 +30,15 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
@@ -154,16 +157,75 @@ fun OneUiPullToRefreshIndicator(
 }
 
 /**
+ * Shared Galaxy AI light-sweep brush (solid ink -> sky blue -> mint -> warm gold -> solid ink).
+ * Driven across both the sparkle glyph AND the greeting text in lockstep so the glyph
+ * illuminates with the exact same light wave and settles to the text ink color (light & dark).
+ */
+private fun galaxyAiSweepBrush(
+    baseColor: Color,
+    progress: Float,
+    widthPx: Float,
+): Brush = Brush.linearGradient(
+    colorStops = arrayOf(
+        0.0f to baseColor,
+        (progress - 0.24f).coerceIn(0f, 1f) to baseColor,
+        (progress - 0.06f).coerceIn(0f, 1f) to Color(0xFF60B8FF),
+        (progress + 0.10f).coerceIn(0f, 1f) to Color(0xFF75DFC2),
+        (progress + 0.24f).coerceIn(0f, 1f) to Color(0xFFF3DC72),
+        (progress + 0.42f).coerceIn(0f, 1f) to baseColor,
+        1.0f to baseColor,
+    ),
+    start = Offset(0f, 0f),
+    end = Offset(widthPx.coerceAtLeast(180f), 0f),
+)
+
+/**
+ * Animates and returns the shared Galaxy AI light-sweep progress for a Now Brief header.
+ * Plays smoothly on mount / greeting change, loops softly while loading, and settles cleanly.
+ */
+@Composable
+fun rememberNowBriefSweepProgress(
+    text: String,
+    isLoading: Boolean,
+    replayTrigger: Int = 0,
+): Float {
+    val sweepProgress = remember { Animatable(-0.35f) }
+    LaunchedEffect(isLoading, text, replayTrigger) {
+        if (isLoading) {
+            while (true) {
+                sweepProgress.snapTo(-0.35f)
+                sweepProgress.animateTo(
+                    targetValue = 1.48f,
+                    animationSpec = tween(durationMillis = 1000, easing = OneUiEasing.Default),
+                )
+            }
+        } else {
+            sweepProgress.snapTo(-0.35f)
+            sweepProgress.animateTo(
+                targetValue = 1.55f,
+                animationSpec = tween(durationMillis = 1000, easing = OneUiEasing.Default),
+            )
+        }
+    }
+    return sweepProgress.value
+}
+
+/**
  * Samsung Now Brief twin Galaxy AI four-pointed sparkles (top-left above greeting).
+ * Follows the exact same light sweep and ink color as [NowBriefSweepingGreeting] — never
+ * hardcoded to a static blue color.
  */
 @Composable
 fun NowBriefSparkleGlyph(
     isAnimating: Boolean,
     modifier: Modifier = Modifier,
+    sweepProgress: Float? = null,
+    headerWidthPx: Float = 0f,
 ) {
+    val baseColor = OneUi.colors.onSurface
     val infinite = rememberInfiniteTransition(label = "nb-sparkle")
     val pulse by infinite.animateFloat(
-        initialValue = 0.86f,
+        initialValue = 0.88f,
         targetValue = 1.08f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 1000, easing = OneUiSineInOut),
@@ -172,6 +234,8 @@ fun NowBriefSparkleGlyph(
         label = "nb-sparkle-pulse",
     )
     val scale = if (isAnimating) pulse else 1f
+    val p = sweepProgress ?: if (isAnimating) 0.10f else 1.55f
+    val isSweeping = isAnimating || p < 1.50f
 
     Canvas(
         modifier
@@ -181,7 +245,10 @@ fun NowBriefSparkleGlyph(
                 scaleY = scale
             }
     ) {
-        fun drawFourPointStar(cx: Float, cy: Float, r: Float, color: Color) {
+        val effectiveWidth = if (headerWidthPx > size.width) headerWidthPx else size.width * 7.5f
+        val brush = if (isSweeping) galaxyAiSweepBrush(baseColor, p, effectiveWidth) else null
+
+        fun drawFourPointStar(cx: Float, cy: Float, r: Float, alpha: Float) {
             val inner = r * 0.28f
             val path = Path().apply {
                 moveTo(cx, cy - r)
@@ -191,18 +258,21 @@ fun NowBriefSparkleGlyph(
                 quadraticTo(cx - inner * 0.4f, cy - inner * 0.4f, cx, cy - r)
                 close()
             }
-            drawPath(path, color = color)
+            if (brush != null) {
+                drawPath(path, brush = brush, alpha = alpha)
+            } else {
+                drawPath(path, color = baseColor.copy(alpha = alpha))
+            }
         }
-        // Primary sky-blue Galaxy AI star
-        drawFourPointStar(size.width * 0.36f, size.height * 0.58f, size.height * 0.40f, Color(0xFF5DA9FF))
-        // Small companion aqua sparkle top-right
-        drawFourPointStar(size.width * 0.74f, size.height * 0.28f, size.height * 0.22f, Color(0xFF72D6F5))
+        // Primary Galaxy AI star + companion sparkle — both driven by the shared light wave & ink
+        drawFourPointStar(size.width * 0.36f, size.height * 0.58f, size.height * 0.40f, 1.0f)
+        drawFourPointStar(size.width * 0.74f, size.height * 0.28f, size.height * 0.22f, 0.88f)
     }
 }
 
 /**
  * Samsung Now Brief signature greeting with left-to-right Galaxy AI colour sweep
- * (solid ink -> sky blue -> mint -> pale yellow -> settles back to solid ink).
+ * synchronized with [NowBriefSparkleGlyph].
  */
 @Composable
 fun NowBriefSweepingGreeting(
@@ -210,30 +280,18 @@ fun NowBriefSweepingGreeting(
     isLoading: Boolean,
     fontSize: TextUnit,
     modifier: Modifier = Modifier,
+    sweepProgress: Float? = null,
+    onMeasuredWidthPx: ((Float) -> Unit)? = null,
 ) {
     val baseColor = OneUi.colors.onSurface
-    val sweepProgress = remember { Animatable(0f) }
-
-    // Play the opening sweep on mount, and loop softly while loading
-    LaunchedEffect(isLoading, text) {
-        if (isLoading) {
-            while (true) {
-                sweepProgress.snapTo(-0.35f)
-                sweepProgress.animateTo(
-                    targetValue = 1.45f,
-                    animationSpec = tween(durationMillis = 1000, easing = OneUiEasing.Default),
-                )
-            }
-        } else {
-            sweepProgress.snapTo(-0.30f)
-            sweepProgress.animateTo(
-                targetValue = 1.55f,
-                animationSpec = tween(durationMillis = 1000, easing = OneUiEasing.Default),
-            )
-        }
+    val fallbackProgress = if (sweepProgress == null) {
+        rememberNowBriefSweepProgress(text = text, isLoading = isLoading)
+    } else {
+        sweepProgress
     }
+    var measuredWidthPx by remember { mutableFloatStateOf(640f) }
 
-    val p = sweepProgress.value
+    val p = sweepProgress ?: fallbackProgress
     val isSweeping = isLoading || p < 1.50f
     val style = OneUi.type.hero.copy(
         fontSize = fontSize,
@@ -241,32 +299,69 @@ fun NowBriefSweepingGreeting(
         fontWeight = FontWeight.Bold,
     )
 
+    val sizeModifier = modifier.onSizeChanged { sz ->
+        val w = sz.width.toFloat().coerceAtLeast(180f)
+        measuredWidthPx = w
+        onMeasuredWidthPx?.invoke(w)
+    }
+
     if (isSweeping) {
-        val brush = Brush.linearGradient(
-            colorStops = arrayOf(
-                0.0f to baseColor,
-                (p - 0.22f).coerceIn(0f, 1f) to baseColor,
-                (p - 0.04f).coerceIn(0f, 1f) to Color(0xFF60B8FF),
-                (p + 0.12f).coerceIn(0f, 1f) to Color(0xFF75DFC2),
-                (p + 0.26f).coerceIn(0f, 1f) to Color(0xFFF3DC72),
-                (p + 0.44f).coerceIn(0f, 1f) to baseColor,
-                1.0f to baseColor,
-            ),
-            start = Offset(0f, 0f),
-            end = Offset(780f, 0f),
-        )
+        val brush = galaxyAiSweepBrush(baseColor, p, measuredWidthPx)
         Text(
             text = text,
             style = style.merge(TextStyle(brush = brush)),
-            modifier = modifier,
+            modifier = sizeModifier,
         )
     } else {
         Text(
             text = text,
             style = style,
             color = baseColor,
-            modifier = modifier,
+            modifier = sizeModifier,
         )
+    }
+}
+
+/**
+ * Animated 3-bar audio waveform indicator for Samsung Now Brief's "Listen" audio briefing pill.
+ */
+@Composable
+fun NowBriefAudioWaveIcon(
+    isPlaying: Boolean,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    val infinite = rememberInfiniteTransition(label = "nb-audio-wave")
+    val phase by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "nb-audio-phase",
+    )
+
+    Canvas(modifier.size(16.dp)) {
+        val barWidth = 2.2.dp.toPx()
+        val xs = listOf(size.width * 0.20f, size.width * 0.50f, size.width * 0.80f)
+        val staticFracs = listOf(0.42f, 0.78f, 0.52f)
+        xs.forEachIndexed { idx, x ->
+            val frac = if (isPlaying) {
+                0.32f + 0.58f * ((sin(phase + idx * 1.4f) + 1f) * 0.5f)
+            } else {
+                staticFracs[idx]
+            }
+            val barH = size.height * frac
+            val top = (size.height - barH) / 2f
+            drawLine(
+                color = color,
+                start = Offset(x, top),
+                end = Offset(x, top + barH),
+                strokeWidth = barWidth,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round,
+            )
+        }
     }
 }
 

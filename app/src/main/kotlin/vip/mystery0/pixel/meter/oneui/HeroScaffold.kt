@@ -56,6 +56,7 @@ fun OneUiHeroScaffold(
     listState: LazyListState = rememberLazyListState(),
     useAiGradientTitle: Boolean = false,
     transparentBackground: Boolean = false,
+    compactHeader: Boolean = false,
     backAction: OneUiAction? = null,
     maxContentWidth: Dp = Dp.Unspecified,
     bottomBar: (@Composable (Modifier) -> Unit)? = null,
@@ -68,7 +69,7 @@ fun OneUiHeroScaffold(
             .fillMaxSize()
             .then(if (transparentBackground) Modifier else Modifier.background(c.background))
     ) {
-        val compactHeight = maxHeight < 480.dp
+        val compactHeight = compactHeader || maxHeight < 480.dp
         val heroHeight = if (compactHeight) OneUiDimens.ToolbarHeight + 24.dp else maxHeight * OneUiDimens.HeroFraction
         val heroPx = with(LocalDensity.current) { heroHeight.toPx() }
         val collapse by remember(compactHeight, heroPx) {
@@ -98,28 +99,27 @@ fun OneUiHeroScaffold(
             ) {
                 item(key = "oneui-hero") {
                     if (compactHeight) {
-                        Row(
+                        Column(
                             Modifier
                                 .fillMaxWidth()
                                 .statusBarsPadding()
-                                .height(OneUiDimens.ToolbarHeight)
-                                .padding(horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                                .padding(
+                                    top = OneUiDimens.TopPillTopOffset + OneUiDimens.TopPillHeight + 12.dp,
+                                    start = 8.dp,
+                                    end = 8.dp,
+                                    bottom = 14.dp,
+                                ),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            if (backAction != null) {
-                                Spacer(Modifier.size(48.dp))
-                            }
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    text = title,
-                                    style = if (useAiGradientTitle) OneUi.type.toolbarTitle.copy(brush = Brush.linearGradient(OneUiAiGradient.Stops))
-                                    else OneUi.type.toolbarTitle,
-                                    color = if (useAiGradientTitle) Color.Unspecified else c.onSurface,
-                                    maxLines = 1,
-                                )
-                                if (!subtitle.isNullOrBlank()) {
-                                    Text(subtitle, style = OneUi.type.caption, color = c.onSurfaceVariant, maxLines = 1)
-                                }
+                            Text(
+                                text = title,
+                                style = if (useAiGradientTitle) OneUi.type.hero.copy(brush = Brush.linearGradient(OneUiAiGradient.Stops))
+                                else OneUi.type.hero,
+                                color = if (useAiGradientTitle) Color.Unspecified else c.onSurface,
+                                maxLines = 1,
+                            )
+                            if (!subtitle.isNullOrBlank()) {
+                                Text(subtitle, style = OneUi.type.heroSubtitle, color = c.onSurfaceVariant, maxLines = 1)
                             }
                         }
                     } else {
@@ -176,8 +176,12 @@ fun OneUiHeroScaffold(
             }
         }
 
-        OneUiTopEdgeVeil(hazeState, Modifier.align(Alignment.TopCenter))
-        if (bottomBar != null) OneUiBottomEdgeVeil(hazeState, Modifier.align(Alignment.BottomCenter))
+        // Only draw the solid-surface edge veil when the scaffold owns an opaque background;
+        // on full-bleed pastel atmospheres, an opaque gray top veil creates a hard seam under the status bar.
+        if (!transparentBackground) {
+            OneUiTopEdgeVeil(hazeState, Modifier.align(Alignment.TopCenter))
+            if (bottomBar != null) OneUiBottomEdgeVeil(hazeState, Modifier.align(Alignment.BottomCenter))
+        }
 
         if (backAction != null) {
             OneUiTopActionPill(

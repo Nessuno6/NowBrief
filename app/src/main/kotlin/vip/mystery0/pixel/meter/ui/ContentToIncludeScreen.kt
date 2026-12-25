@@ -113,6 +113,7 @@ fun LazyListScope.contentToIncludeList(
             CategoryToggleRow(BriefCategory.WEATHER, R.drawable.nb_cat_weather, Color(0xFF3D7CFF), enabledKeys, onToggleCategory)
             CategoryToggleRow(BriefCategory.TRAVEL, R.drawable.nb_cat_travel, Color(0xFF3D7CFF), enabledKeys, onToggleCategory)
             CategoryToggleRow(BriefCategory.EVENTS_TASKS, R.drawable.nb_cat_events, Color(0xFF3D7CFF), enabledKeys, onToggleCategory)
+            CategoryToggleRow(BriefCategory.ROUTINES_ALARMS, R.drawable.oui_tw_ic_audio_alarm_mtrl, Color(0xFF6B5CE7), enabledKeys, onToggleCategory, tintIcon = OneUiGray.G01)
             CategoryToggleRow(BriefCategory.COMMUNICATION, R.drawable.nb_cat_communication, Color(0xFFEE6627), enabledKeys, onToggleCategory)
             CategoryToggleRow(BriefCategory.TEXT_MESSAGES, R.drawable.nb_cat_messages, Color(0xFF3D7CFF), enabledKeys, onToggleCategory)
             CategoryToggleRow(BriefCategory.WEARABLE_BATTERY, 0, Color(0xFF3D7CFF), enabledKeys, onToggleCategory, badgeText = "Wear", showDivider = false)
@@ -161,6 +162,7 @@ private fun CategoryToggleRow(
     onToggle: (BriefCategory, Boolean) -> Unit,
     badgeText: String? = null,
     iconSizeDp: Int = 20,
+    tintIcon: Color = Color.Unspecified,
     showDivider: Boolean = true,
 ) {
     val checked = category.key in enabledKeys
@@ -190,7 +192,7 @@ private fun CategoryToggleRow(
                     Icon(
                         painter = painterResource(iconRes),
                         contentDescription = null,
-                        tint = Color.Unspecified,
+                        tint = tintIcon,
                         modifier = Modifier.size(iconSizeDp.dp),
                     )
                 }

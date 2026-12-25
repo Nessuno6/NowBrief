@@ -35,6 +35,7 @@ class NowBriefRepository(
     private val aiCoreEngine: AiCoreBriefEngine,
     private val siClient: SystemIntelligenceClient,
     private val telemetryCollector: BriefTelemetryCollector,
+    private val healthAggregator: HealthAggregator,
 ) {
     companion object {
         private const val TAG = "NowBriefRepository"
@@ -233,10 +234,12 @@ class NowBriefRepository(
                 val weatherJob = async { fetchWeather() }
                 val siJob = async { siClient.fetchBriefSnapshot() }
                 val aiStatusJob = async { aiCoreEngine.inspectStatus() }
+                val healthJob = async { runCatching { healthAggregator.getBestHealthSnapshot() }.getOrNull() }
                 val weather = weatherJob.await()
                 val newsJob = async { fetchNews() }
                 val siSnap = siJob.await()
                 aiStatusJob.await()
+                val healthSnap = healthJob.await()
 
                 val telemetry = telemetryCollector.collect(siSnap, weather, triggerBesRefresh = true)
                 val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
@@ -286,7 +289,12 @@ class NowBriefRepository(
                 _briefState.value = newState
                 runCatching {
                     val enabledCats = dataStore.enabledBriefCategories.first()
-                    com.kakao.taxi.widget.NowBriefWidgetCache.saveFromBriefState(context, newState, enabledCats)
+                    com.kakao.taxi.widget.NowBriefWidgetCache.saveFromBriefState(
+                        context = context,
+                        state = newState,
+                        enabledCategories = enabledCats,
+                        health = healthSnap,
+                    )
                     com.kakao.taxi.widget.NowBriefWidgetUpdater.updateAll(context)
                 }
             }
@@ -459,7 +467,11 @@ Weather: ${weather.condition} ${weather.temperature.toInt()}C in ${weather.cityN
 JSON keys: quote, musicTitle, musicArtist, musicMoodTags (array of 2 words), musicReason (max 8 words).
 """.trimIndent()
 
-            val result = runOnDeviceInference(system, prompt, current.siSnapshot, temperature = 0.5f, maxOutputTokens = 200)
+            val result = try {
+                runOnDeviceInference(system, prompt, current.siSnapshot, temperature = 0.5f, maxOutputTokens = 200)
+            } finally {
+                aiCoreEngine.unload("quote/music refresh complete")
+            }
             val data = result?.first?.let { extractJsonObject(it) }
 
             val moodTagsArr = data?.optJSONArray("musicMoodTags")

@@ -4,8 +4,10 @@ import com.kakao.taxi.data.model.BesConnectionStatus
 import com.kakao.taxi.data.model.BesDeviceBattery
 import com.kakao.taxi.data.model.BriefCategory
 import com.kakao.taxi.data.model.BriefState
+import com.kakao.taxi.data.model.BriefTaskItem
 import com.kakao.taxi.data.model.CustomBriefCard
 import com.kakao.taxi.data.model.CustomCardSchedule
+import com.kakao.taxi.data.model.DailyFocus
 import com.kakao.taxi.data.model.SiConnectionStatus
 import com.kakao.taxi.data.model.SiContextItem
 import com.kakao.taxi.data.model.WearableBatteryItem
@@ -14,6 +16,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -222,6 +225,62 @@ sealed interface RelevantBriefCard {
     ) : RelevantBriefCard {
         override val stableKey = "si-connect"
     }
+
+    data class HealthSetup(
+        val hcAvailable: Boolean,
+        val samsungHealthInstalled: Boolean = false,
+        val samsungHealthSdkBundled: Boolean = false,
+        val samsungHealthNeedsDevMode: Boolean = false,
+        override val leadSentence: String = "Connect Samsung Health or Health Connect to see your Energy Score, sleep, and steps.",
+        override val relevanceScore: Int = 62,
+        override val dismissibleForToday: Boolean = true,
+    ) : RelevantBriefCard {
+        override val stableKey = "health-setup"
+    }
+
+    data class WellbeingSetup(
+        override val leadSentence: String = "Enable Usage Access to track your daily screen time.",
+        override val relevanceScore: Int = 46,
+        override val dismissibleForToday: Boolean = true,
+    ) : RelevantBriefCard {
+        override val stableKey = "wellbeing-setup"
+    }
+
+    data class NextAlarm(
+        val triggerTimeMs: Long,
+        val isSet: Boolean,
+        val isDndActive: Boolean = false,
+        val isBedtimeCheck: Boolean = false,
+        override val leadSentence: String,
+        override val relevanceScore: Int = 78,
+        override val dismissibleForToday: Boolean = false,
+    ) : RelevantBriefCard {
+        override val stableKey = "next-alarm"
+    }
+
+    data class FocusAndTasks(
+        val focus: DailyFocus?,
+        val tasks: List<BriefTaskItem>,
+        val focusCompleted: Boolean = false,
+        override val leadSentence: String,
+        override val relevanceScore: Int = 64,
+        override val dismissibleForToday: Boolean = true,
+    ) : RelevantBriefCard {
+        override val stableKey = "focus-tasks"
+    }
+
+    data class DailyRecap(
+        val daySummary: String,
+        val personalSummary: String,
+        val tips: List<String>,
+        val quote: String,
+        val isEveningWrapUp: Boolean,
+        override val leadSentence: String,
+        override val relevanceScore: Int = 56,
+        override val dismissibleForToday: Boolean = true,
+    ) : RelevantBriefCard {
+        override val stableKey = if (isEveningWrapUp) "daily-recap-evening" else "daily-recap"
+    }
 }
 
 /**
@@ -248,6 +307,15 @@ object BriefRelevanceEngine {
         isTablet: Boolean = false,
         dismissedKeysToday: Set<String> = emptySet(),
         hasAppUpdate: Boolean = false,
+        tasks: List<BriefTaskItem> = emptyList(),
+        focusCompletedToday: Boolean = false,
+        dailyStepGoal: Int = 8000,
+        hcAvailable: Boolean = false,
+        hcPermissionsGranted: Boolean = true,
+        samsungHealthInstalled: Boolean = false,
+        samsungHealthSdkBundled: Boolean = false,
+        samsungHealthConnected: Boolean = false,
+        samsungHealthNeedsDevMode: Boolean = false,
     ): List<RelevantBriefCard> {
         val moment = BriefMoment.fromHour(hourOfDay)
         val isWeekend = dayOfWeek == Calendar.SATURDAY || dayOfWeek == Calendar.SUNDAY
@@ -270,7 +338,7 @@ object BriefRelevanceEngine {
                     sleep.actualMinutes >= 30L && isRecentLastNightSleep(sleep, nowMs)
                 }
                 ?.let { sleep ->
-                    val score = estimateSleepScore(sleep)
+                    val score = sleep.officialSleepScore ?: health.sleepScore ?: estimateSleepScore(sleep)
                     val lead = when {
                         score >= 85 -> "You slept great — here's your summary."
                         score < 60 -> "Light night of sleep — take it easy today."
@@ -575,27 +643,168 @@ object BriefRelevanceEngine {
             }
         }
 
-        // ── 9. Health & Wellness: Energy Score / Activity (Morning readiness, Afternoon check, Evening wrap-up) ──
-        if (isOn(BriefCategory.HEALTH_WELLNESS) && moment != BriefMoment.NIGHT) {
+        // ── 9. Health & Wellness: Energy Score / Activity & Health Setup ──
+        if (isOn(BriefCategory.HEALTH_WELLNESS)) {
             val hasSleep = health?.sleep?.primary != null
             val steps = health?.steps?.takeIf { it > 0L }
             val hasHr = health?.heartRate?.latestBpm != null
+            val hasCals = (health?.calories ?: -1.0) > 0.0
+            val hasDist = (health?.distanceKm ?: -1.0) > 0.0
+            val hasSpo2 = health?.spO2 != null
+            val hasOfficialScores = health?.energyScore != null || health?.sleepScore != null
+            val hasAnyHealthData = hasSleep || steps != null || hasHr || hasCals || hasDist || hasSpo2 || hasOfficialScores
 
-            val shouldShowEnergy = when (moment) {
-                BriefMoment.MORNING -> hasSleep || hasHr
-                BriefMoment.AFTERNOON -> steps != null && (steps < 3000L || steps >= 7000L)
-                BriefMoment.EVENING -> steps != null || hasSleep
-                BriefMoment.NIGHT -> false
-            }
-            if (shouldShowEnergy && health != null) {
+            if (hasAnyHealthData && health != null) {
+                val goal = dailyStepGoal.coerceAtLeast(1000)
                 val lead = when (moment) {
-                    BriefMoment.MORNING -> "Have you checked your energy score yet?"
-                    BriefMoment.AFTERNOON -> if ((steps ?: 0L) >= 7000L) "Strong pace today — you're close to your goal."
-                    else "A short walk could boost your afternoon energy."
-                    else -> "Here's your activity wrap-up for today."
+                    BriefMoment.MORNING -> if (health.energyScore != null) {
+                        "Your Samsung Health Energy Score is ${health.energyScore} today."
+                    } else "Have you checked your energy score yet?"
+                    BriefMoment.AFTERNOON -> when {
+                        steps != null && steps >= goal -> "You've reached your daily step goal — nice work!"
+                        steps != null && steps >= (goal * 0.7f).toLong() -> "Strong pace today — you're close to your step goal."
+                        steps != null && steps < 2500L -> "A short walk could boost your afternoon energy."
+                        else -> "Here's your health and activity check-in."
+                    }
+                    BriefMoment.EVENING -> if (steps != null) {
+                        "Today's activity wrap-up — ${"%,d".format(steps)} steps so far."
+                    } else {
+                        "Here's your health wrap-up for today."
+                    }
+                    BriefMoment.NIGHT -> if (steps != null) {
+                        "Today's health summary — ${"%,d".format(steps)} steps logged."
+                    } else {
+                        "Here's your health summary for today."
+                    }
                 }
-                candidates.add(RelevantBriefCard.Energy(health, leadSentence = lead, relevanceScore = 54))
+                val energyScore = when (moment) {
+                    BriefMoment.MORNING -> 72
+                    BriefMoment.AFTERNOON -> 68
+                    BriefMoment.EVENING -> 70
+                    BriefMoment.NIGHT -> 62
+                }
+                candidates.add(RelevantBriefCard.Energy(health, leadSentence = lead, relevanceScore = energyScore))
+            } else if ((hcAvailable && !hcPermissionsGranted) || (samsungHealthSdkBundled && samsungHealthInstalled && !samsungHealthConnected)) {
+                candidates.add(
+                    RelevantBriefCard.HealthSetup(
+                        hcAvailable = hcAvailable,
+                        samsungHealthInstalled = samsungHealthInstalled,
+                        samsungHealthSdkBundled = samsungHealthSdkBundled,
+                        samsungHealthNeedsDevMode = samsungHealthNeedsDevMode,
+                        relevanceScore = 64,
+                    )
+                )
             }
+        }
+
+        // ── 9b. Routines & Next Alarm (Evening/Night bedtime check + Morning upcoming alarm) ──
+        if (isOn(BriefCategory.ROUTINES_ALARMS)) {
+            val alarm = state.telemetry.nextAlarm
+            val hoursUntilAlarm = if (alarm.isSet && alarm.triggerTimeMs > nowMs) {
+                (alarm.triggerTimeMs - nowMs) / 3_600_000.0
+            } else -1.0
+            val isWeeknight = dayOfWeek in Calendar.SUNDAY..Calendar.THURSDAY
+
+            when (moment) {
+                BriefMoment.EVENING, BriefMoment.NIGHT -> {
+                    if (alarm.isSet && hoursUntilAlarm in 0.1..16.0) {
+                        val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+                        val timeStr = fmt.format(Date(alarm.triggerTimeMs))
+                        val h = hoursUntilAlarm.toInt()
+                        val m = (((alarm.triggerTimeMs - nowMs) % 3_600_000L) / 60_000L).toInt()
+                        val eta = if (h > 0) "in ${h}h ${m}m" else "in ${m}m"
+                        candidates.add(
+                            RelevantBriefCard.NextAlarm(
+                                triggerTimeMs = alarm.triggerTimeMs,
+                                isSet = true,
+                                isDndActive = state.telemetry.isDoNotDisturbActive,
+                                isBedtimeCheck = true,
+                                leadSentence = "Your next alarm is set for $timeStr ($eta).",
+                                relevanceScore = if (moment == BriefMoment.NIGHT) 82 else 74,
+                            )
+                        )
+                    } else if (isWeeknight && moment == BriefMoment.NIGHT) {
+                        candidates.add(
+                            RelevantBriefCard.NextAlarm(
+                                triggerTimeMs = 0L,
+                                isSet = false,
+                                isDndActive = state.telemetry.isDoNotDisturbActive,
+                                isBedtimeCheck = true,
+                                leadSentence = "No alarm is set for tomorrow morning.",
+                                relevanceScore = 76,
+                                dismissibleForToday = true,
+                            )
+                        )
+                    }
+                }
+                BriefMoment.MORNING -> {
+                    if (alarm.isSet && hoursUntilAlarm in 0.05..3.0) {
+                        val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+                        candidates.add(
+                            RelevantBriefCard.NextAlarm(
+                                triggerTimeMs = alarm.triggerTimeMs,
+                                isSet = true,
+                                isDndActive = state.telemetry.isDoNotDisturbActive,
+                                isBedtimeCheck = false,
+                                leadSentence = "Upcoming alarm at ${fmt.format(Date(alarm.triggerTimeMs))}.",
+                                relevanceScore = 72,
+                            )
+                        )
+                    }
+                }
+                BriefMoment.AFTERNOON -> Unit
+            }
+        }
+
+        // ── 9c. Daily Focus & Personal Tasks (Morning/Afternoon focus + active tasks anytime) ──
+        if (isOn(BriefCategory.EVENTS_TASKS)) {
+            val focus = state.summary.focus?.takeIf { it.goal.isNotBlank() }
+            val openTasks = tasks.filter { !it.done }
+            val showFocusCard = openTasks.isNotEmpty() || (focus != null && moment != BriefMoment.NIGHT)
+            if (showFocusCard) {
+                val lead = when {
+                    openTasks.size == 1 -> "You have 1 personal reminder to check off."
+                    openTasks.size > 1 -> "You have ${openTasks.size} reminders on your list."
+                    moment == BriefMoment.MORNING -> "A clear focus to anchor your morning."
+                    moment == BriefMoment.AFTERNOON -> "Keep momentum on today's focus."
+                    else -> "Wrap up your focus for today."
+                }
+                candidates.add(
+                    RelevantBriefCard.FocusAndTasks(
+                        focus = focus,
+                        tasks = tasks,
+                        focusCompleted = focusCompletedToday,
+                        leadSentence = lead,
+                        relevanceScore = if (openTasks.isNotEmpty()) 73 else 55,
+                    )
+                )
+            }
+        }
+
+        // ── 9d. AI Daily Digest / Evening Wrap-Up (Gemini Nano on-device synthesis) ──
+        val summaryText = state.summary.daySummary.trim()
+        val personalText = state.summary.personalSummary.trim()
+        val tips = state.summary.tips.filter { it.isNotBlank() }.take(2)
+        val quote = state.summary.quote.trim()
+        if (summaryText.isNotBlank() || personalText.isNotBlank() || tips.isNotEmpty()) {
+            val isEveningWrap = moment == BriefMoment.EVENING || moment == BriefMoment.NIGHT
+            val lead = when (moment) {
+                BriefMoment.MORNING -> "Your morning AI overview."
+                BriefMoment.AFTERNOON -> "Midday snapshot."
+                BriefMoment.EVENING -> "Today's wrap-up."
+                BriefMoment.NIGHT -> "A quick recap before turning in."
+            }
+            candidates.add(
+                RelevantBriefCard.DailyRecap(
+                    daySummary = summaryText,
+                    personalSummary = personalText,
+                    tips = tips,
+                    quote = quote,
+                    isEveningWrapUp = isEveningWrap,
+                    leadSentence = lead,
+                    relevanceScore = if (isEveningWrap) 60 else 50,
+                )
+            )
         }
 
         // ── 10. Digital Wellbeing (Monday Morning / Sunday Evening Weekly Report; Afternoon spike; Evening/Night daily recap) ──
@@ -866,13 +1075,29 @@ object BriefRelevanceEngine {
         return (durationScore + effScore + stageScore).roundToInt().coerceIn(35, 99)
     }
 
-    private fun isAllDayEvent(ev: SiContextItem, bounds: DayBounds): Boolean {
+    /**
+     * Detects all-day events accurately across BOTH local midnight AND UTC midnight
+     * (Android CalendarProvider stores all-day events at 00:00 UTC, which displays as
+     * 01:00 in CET / 02:00 in CEST if treated as a timed local event!).
+     */
+    fun isAllDayTimestamp(ev: SiContextItem): Boolean {
         val sub = "${ev.subtitle} ${ev.shortDescription}".lowercase()
         if (sub.contains("all day") || sub.contains("all-day") || sub.contains("tutto il giorno")) return true
+        if (sub.contains("holidays in ") || sub.contains("festività in ") || sub.contains("birthdays") || sub.contains("compleanni")) {
+            return true
+        }
         if (ev.timestampMs <= 0L) return false
-        val cal = Calendar.getInstance().apply { timeInMillis = ev.timestampMs }
-        return cal.get(Calendar.HOUR_OF_DAY) == 0 && cal.get(Calendar.MINUTE) == 0 &&
-            ev.timestampMs in bounds.startOfTodayMs..bounds.endOfTomorrowMs
+        val localCal = Calendar.getInstance().apply { timeInMillis = ev.timestampMs }
+        if (localCal.get(Calendar.HOUR_OF_DAY) == 0 && localCal.get(Calendar.MINUTE) == 0) return true
+        val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply { timeInMillis = ev.timestampMs }
+        return utcCal.get(Calendar.HOUR_OF_DAY) == 0 && utcCal.get(Calendar.MINUTE) == 0
+    }
+
+    private fun isAllDayEvent(ev: SiContextItem, bounds: DayBounds): Boolean {
+        if (isAllDayTimestamp(ev)) {
+            return ev.timestampMs <= 0L || ev.timestampMs in (bounds.startOfTodayMs - 14L * 3_600_000L)..(bounds.endOfTomorrowMs + 14L * 3_600_000L)
+        }
+        return false
     }
 
     private fun isOnThisDayMemory(photoTsMs: Long, nowMs: Long): Boolean {

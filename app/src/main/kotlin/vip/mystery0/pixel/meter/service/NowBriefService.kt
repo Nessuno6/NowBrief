@@ -20,11 +20,17 @@ import kotlinx.coroutines.launch
 import org.koin.android.ext.android.inject
 import com.kakao.taxi.NowBriefActivity
 import com.kakao.taxi.R
+import android.hardware.SensorEventListener
+import com.kakao.taxi.data.BriefMoment
 import com.kakao.taxi.data.repository.DataStoreRepository
+import com.kakao.taxi.data.repository.HealthAggregator
 import com.kakao.taxi.data.repository.HealthConnectRepository
 import com.kakao.taxi.data.repository.NowBriefRepository
 import com.kakao.taxi.data.repository.dataStore
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 class NowBriefService : Service() {
 
@@ -89,6 +95,7 @@ class NowBriefService : Service() {
 
     private val briefRepository: NowBriefRepository by inject()
     private val healthRepository: HealthConnectRepository by inject()
+    private val healthAggregator: HealthAggregator by inject()
     private val notificationManager by lazy {
         getSystemService(NOTIFICATION_SERVICE) as NotificationManager
     }
@@ -96,6 +103,7 @@ class NowBriefService : Service() {
     private var refreshJob: Job? = null
     private var tickJob: Job? = null
     private var hcJob: Job? = null
+    private var stepDetectorListener: SensorEventListener? = null
     private var chipIndex = 0
 
     private val isSamsung: Boolean by lazy {
@@ -127,7 +135,10 @@ class NowBriefService : Service() {
 
         startTickingMessages()
         startPeriodicRefresh()
-        startPeriodicHealthSnapshot()   // force HC parse immediately
+        startPeriodicHealthSnapshot()   // force HC + sensor snapshot immediately
+        if (stepDetectorListener == null) {
+            stepDetectorListener = runCatching { healthAggregator.registerStepDetector(scope) }.getOrNull()
+        }
         return START_STICKY
     }
 
@@ -153,6 +164,17 @@ class NowBriefService : Service() {
                 if (summary.personalSummary.isNotBlank()) pool.add("\u2728 ${summary.personalSummary}")
                 state.siSnapshot.calendarEvents.firstOrNull()?.let { ev ->
                     pool.add("\uD83D\uDCC5 ${ev.title.take(65)}")
+                }
+                val h = healthRepository.liveSnapshot.value
+                if (h != null && h.steps > 0L) {
+                    pool.add("\uD83D\uDC5F ${"%,d".format(h.steps)} steps today")
+                }
+                val alarm = state.telemetry.nextAlarm
+                if (alarm.isSet && alarm.triggerTimeMs > System.currentTimeMillis() &&
+                    alarm.triggerTimeMs - System.currentTimeMillis() <= 14L * 3_600_000L
+                ) {
+                    val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+                    pool.add("\u23F0 Next alarm at ${fmt.format(Date(alarm.triggerTimeMs))}")
                 }
                 if (summary.weatherSummary.isNotBlank()) pool.add(summary.weatherSummary)
                 if (summary.daySummary.isNotBlank())     pool.add(summary.daySummary)
@@ -192,7 +214,7 @@ class NowBriefService : Service() {
             val ds = DataStoreRepository(this@NowBriefService.dataStore)
 
             // ── Ring-1: immediate on service start ────────────────────
-            runCatching { healthRepository.snapshot() }
+            runCatching { healthAggregator.getBestHealthSnapshot() }
                 .onSuccess { ds.setLastSnapshotDate(todayDateStr()) }
                 .onFailure { Log.e(TAG, "hc initial: ${it.message}") }
 
@@ -203,15 +225,11 @@ class NowBriefService : Service() {
                 // Day-change check: if DataStore date ≠ today → midnight crossed
                 if (ds.isNewDay()) {
                     Log.d(TAG, "Day change detected — resetting step baseline, forcing HC re-fetch")
-                    // Reset step baseline: HC steps come from todayStart() so they auto-reset.
-                    // Sensor steps need the DataStore baseline reset (getDailySteps handles this
-                    // automatically on first call of the new day, but we reset explicitly here
-                    // so the sensor composable gets 0 immediately rather than waiting for a read).
-                    ds.resetStepBaseline(0L)   // 0 = unknown until next sensor event; getDailySteps handles reboot case
+                    ds.resetStepBaseline(0L)
                     ds.setLastSnapshotDate(todayDateStr())
                 }
 
-                runCatching { healthRepository.snapshot() }
+                runCatching { healthAggregator.getBestHealthSnapshot() }
                     .onFailure { Log.e(TAG, "hc periodic: ${it.message}") }
             }
         }
@@ -280,6 +298,12 @@ class NowBriefService : Service() {
         secondaryText: String,
         pendingIntent: PendingIntent
     ): Notification {
+        val momentBg = when (BriefMoment.fromHour(Calendar.getInstance().get(Calendar.HOUR_OF_DAY))) {
+            BriefMoment.MORNING -> 0xFF2E6CE6.toInt()
+            BriefMoment.AFTERNOON -> 0xFF2875C9.toInt()
+            BriefMoment.EVENING -> 0xFF4D4A9E.toInt()
+            BriefMoment.NIGHT -> 0xFF1F2B56.toInt()
+        }
         val extras = Bundle().apply {
             putInt("android.ongoingActivityNoti.style",              1)
             putString("android.ongoingActivityNoti.primaryInfo",     primaryText)
@@ -287,7 +311,7 @@ class NowBriefService : Service() {
             putString("android.ongoingActivityNoti.nowbarPrimaryInfo",   "NowBrief")
             putString("android.ongoingActivityNoti.nowbarSecondaryInfo", primaryText)
             putString("android.ongoingActivityNoti.chipExpandedText",    primaryText)
-            putInt("android.ongoingActivityNoti.chipBgColor",        0xFF6750A4.toInt())
+            putInt("android.ongoingActivityNoti.chipBgColor",        momentBg)
         }
 
         val notif = NotificationCompat.Builder(this, SAMSUNG_CHANNEL_ID)
@@ -351,6 +375,8 @@ class NowBriefService : Service() {
         refreshJob?.cancel()
         tickJob?.cancel()
         hcJob?.cancel()
+        stepDetectorListener?.let { runCatching { healthAggregator.unregisterStepDetector(it) } }
+        stepDetectorListener = null
         stopForeground(STOP_FOREGROUND_REMOVE)
     }
 }

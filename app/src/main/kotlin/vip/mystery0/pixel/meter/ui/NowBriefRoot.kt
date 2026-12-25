@@ -1,6 +1,7 @@
 package com.kakao.taxi.ui
 
 import android.Manifest
+import android.app.Activity
 import android.app.SearchManager
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -9,6 +10,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.AlarmClock
+import android.provider.CalendarContract
 import android.provider.MediaStore
 import android.provider.Settings
 import android.widget.Toast
@@ -50,6 +53,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -58,6 +62,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -89,15 +94,21 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.kakao.taxi.BuildConfig
 import com.kakao.taxi.R
+import com.kakao.taxi.ai.BriefAudioPlayer
 import com.kakao.taxi.bes.BesBatteryClient
 import com.kakao.taxi.data.BriefRelevanceEngine
 import com.kakao.taxi.data.model.BriefCategory
 import com.kakao.taxi.data.repository.DataStoreRepository
+import com.kakao.taxi.data.repository.HealthAggregator
 import com.kakao.taxi.data.repository.HealthConnectRepository
+import com.kakao.taxi.data.repository.HealthDiagnostics
 import com.kakao.taxi.data.repository.NowBriefRepository
+import com.kakao.taxi.data.repository.SamsungHealthDataRepository
+import com.kakao.taxi.oneui.NowBriefAudioWaveIcon
 import com.kakao.taxi.oneui.NowBriefSparkleGlyph
 import com.kakao.taxi.oneui.NowBriefStaggeredItem
 import com.kakao.taxi.oneui.NowBriefSweepingGreeting
+import com.kakao.taxi.oneui.rememberNowBriefSweepProgress
 import com.kakao.taxi.oneui.OneUi
 import com.kakao.taxi.oneui.OneUiAction
 import com.kakao.taxi.oneui.OneUiBriefAtmosphere
@@ -132,6 +143,8 @@ fun NowBriefRoot(
     viewModel: MainViewModel,
     briefRepo: NowBriefRepository,
     healthRepo: HealthConnectRepository,
+    samsungHealthRepo: SamsungHealthDataRepository,
+    healthAggregator: HealthAggregator,
     dataStoreRepo: DataStoreRepository,
     siClient: SystemIntelligenceClient,
     besClient: BesBatteryClient,
@@ -139,13 +152,18 @@ fun NowBriefRoot(
     onDismissTabletSheet: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    val activity = context as? Activity
     val scope = rememberCoroutineScope()
     val briefState by briefRepo.briefState.collectAsState()
     val aiCoreLive by briefRepo.aiCoreStatus.collectAsState()
     val healthSnapshot by healthRepo.liveSnapshot.collectAsState()
+    val samsungHealthStatus by samsungHealthRepo.status.collectAsState()
     val enabledCategories by dataStoreRepo.enabledBriefCategories.collectAsState(initial = BriefCategory.defaultEnabledKeys)
     val customCards by dataStoreRepo.customBriefCards.collectAsState(initial = emptyList())
     val dismissedToday by dataStoreRepo.dismissedBriefCardsToday.collectAsState(initial = emptySet())
+    val briefTasks by dataStoreRepo.briefTasks.collectAsState(initial = emptyList())
+    val focusCompletedToday by dataStoreRepo.isFocusCompletedToday.collectAsState(initial = false)
+    val dailyStepGoal by dataStoreRepo.dailyStepGoal.collectAsState(initial = 8000)
     val speed by viewModel.currentSpeed.collectAsState()
     val speedUnit by viewModel.speedUnit.collectAsState()
     val compactSpeed by viewModel.isCompactSpeedTextEnabled.collectAsState(initial = false)
@@ -156,14 +174,27 @@ fun NowBriefRoot(
     val skippedVersion by viewModel.skippedUpdateVersion.collectAsState(initial = "")
     val isBetaMode by viewModel.isBetaModeEnabled.collectAsState(initial = false)
 
+    val audioPlayer = remember(context) { BriefAudioPlayer(context) }
+    val isAudioPlaying by audioPlayer.isSpeaking.collectAsState()
+
     var activePage by rememberSaveable { mutableIntStateOf(initialTab.coerceIn(0, 4)) }
     var selectedNewsCategory by rememberSaveable { mutableStateOf("All") }
     var showCustomCardsDialog by rememberSaveable { mutableStateOf(false) }
+    var showAddTaskDialog by rememberSaveable { mutableStateOf(false) }
     var showCornerMenu by remember { mutableStateOf(false) }
     var isUserPullRefreshing by remember { mutableStateOf(false) }
     var waterCups by rememberSaveable { mutableIntStateOf(0) }
     var hcPermissionsGranted by remember { mutableStateOf(false) }
+    var healthDiagnostics by remember { mutableStateOf<HealthDiagnostics?>(null) }
+    var activityRecognitionGranted by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.ACTIVITY_RECOGNITION) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var currentHour by remember { mutableIntStateOf(Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) }
     var isNowBarRunning by remember { mutableStateOf(isServiceRunning(context, NowBriefService::class.java)) }
+    val samsungHealthInstalled = remember(healthAggregator) { healthAggregator.isSamsungHealthInstalled() }
 
     val briefListState = rememberLazyListState()
     val weatherListState = rememberLazyListState()
@@ -191,6 +222,7 @@ fun NowBriefRoot(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
+            scope.launch { dataStoreRepo.setNowBriefNowBarEnabled(true) }
             context.startForegroundService(Intent(context, NowBriefService::class.java))
             isNowBarRunning = true
         }
@@ -219,7 +251,20 @@ fun NowBriefRoot(
     ) {
         scope.launch {
             hcPermissionsGranted = healthRepo.hasPermissions()
-            healthRepo.snapshot()
+            healthAggregator.getBestHealthSnapshot()
+            healthDiagnostics = healthAggregator.diagnostics()
+        }
+    }
+
+    val activityRecognitionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        activityRecognitionGranted = granted
+        if (granted) {
+            scope.launch {
+                healthAggregator.getBestHealthSnapshot()
+                healthDiagnostics = healthAggregator.diagnostics()
+            }
         }
     }
 
@@ -228,16 +273,22 @@ fun NowBriefRoot(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
+                    currentHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
                     isNowBarRunning = isServiceRunning(context, NowBriefService::class.java)
+                    activityRecognitionGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.ACTIVITY_RECOGNITION) == PackageManager.PERMISSION_GRANTED
                     scope.launch {
+                        waterCups = dataStoreRepo.loadWaterCups()
                         briefRepo.refreshAiCoreStatus()
                         briefRepo.refreshSystemIntelligenceOnly()
                         hcPermissionsGranted = healthRepo.hasPermissions()
-                        healthRepo.snapshot()
+                        healthAggregator.getBestHealthSnapshot()
+                        healthDiagnostics = healthAggregator.diagnostics()
                     }
                 }
                 Lifecycle.Event.ON_STOP -> {
-                    // Immediately release AICore model whenever NowBrief leaves foreground
+                    // Immediately release AICore model & stop audio brief whenever NowBrief leaves foreground
+                    audioPlayer.stop()
                     briefRepo.unloadAiModel("activity_stop")
                 }
                 else -> Unit
@@ -246,6 +297,7 @@ fun NowBriefRoot(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            audioPlayer.shutdown()
             briefRepo.unloadAiModel("composable_dispose")
         }
     }
@@ -253,7 +305,10 @@ fun NowBriefRoot(
     LaunchedEffect(Unit) {
         waterCups = dataStoreRepo.loadWaterCups()
         hcPermissionsGranted = healthRepo.hasPermissions()
-        scope.launch { healthRepo.snapshot() }
+        scope.launch {
+            healthAggregator.getBestHealthSnapshot()
+            healthDiagnostics = healthAggregator.diagnostics()
+        }
 
         val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -272,6 +327,7 @@ fun NowBriefRoot(
 
     fun toggleNowBar(enable: Boolean) {
         if (!enable) {
+            scope.launch { dataStoreRepo.setNowBriefNowBarEnabled(false) }
             context.stopService(Intent(context, NowBriefService::class.java))
             isNowBarRunning = false
             return
@@ -288,6 +344,7 @@ fun NowBriefRoot(
             )
             return
         }
+        scope.launch { dataStoreRepo.setNowBriefNowBarEnabled(true) }
         context.startForegroundService(Intent(context, NowBriefService::class.java))
         isNowBarRunning = true
     }
@@ -297,9 +354,11 @@ fun NowBriefRoot(
 
     val cardActions = BriefCardActions(
         onRefresh = {
+            currentHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
             scope.launch {
                 briefRepo.refreshAll()
-                healthRepo.snapshot()
+                healthAggregator.getBestHealthSnapshot()
+                healthDiagnostics = healthAggregator.diagnostics()
             }
         },
         onDownloadAiCore = { scope.launch { briefRepo.downloadAiCoreModel() } },
@@ -322,6 +381,72 @@ fun NowBriefRoot(
         onOpenWeatherDetail = { activePage = PAGE_WEATHER },
         onOpenNewsDetail = { activePage = PAGE_NEWS },
         onOpenVitalsDetail = { activePage = PAGE_VITALS },
+        onRequestHealthPermissions = { hcPermissionLauncher.launch(healthRepo.requiredPermissions) },
+        onConnectSamsungHealth = {
+            if (activity != null) {
+                scope.launch {
+                    val granted = samsungHealthRepo.requestPermissions(activity)
+                    healthAggregator.getBestHealthSnapshot()
+                    healthDiagnostics = healthAggregator.diagnostics()
+                    if (!granted) {
+                        val err = samsungHealthRepo.status.value.lastError
+                        if (!err.isNullOrBlank()) {
+                            Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+        },
+        onOpenSamsungHealth = {
+            runCatching { context.startActivity(HealthAggregator.openSamsungHealthIntent()) }
+                .onFailure { runCatching { context.startActivity(HealthAggregator.openHealthConnectIntent()) } }
+        },
+        onQuickAddWater = {
+            waterCups = (waterCups + 1).coerceAtMost(20)
+            scope.launch { dataStoreRepo.saveWaterCups(waterCups) }
+        },
+        onOpenClock = {
+            val opened = runCatching {
+                context.startActivity(Intent(AlarmClock.ACTION_SHOW_ALARMS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                true
+            }.getOrDefault(false)
+            if (!opened) {
+                runCatching {
+                    context.startActivity(Intent(AlarmClock.ACTION_SET_ALARM).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            }
+        },
+        onOpenDndSettings = {
+            runCatching { context.startActivity(Intent(Settings.ACTION_ZEN_MODE_PRIORITY_SETTINGS)) }
+                .onFailure { runCatching { context.startActivity(Intent(Settings.ACTION_SOUND_SETTINGS)) } }
+        },
+        onOpenCalendar = { timestampMs ->
+            val targetMs = if (timestampMs > 0L) timestampMs else System.currentTimeMillis()
+            val calUri = CalendarContract.CONTENT_URI.buildUpon().appendPath("time").appendPath(targetMs.toString()).build()
+            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, calUri)) }
+        },
+        onOpenDeviceCare = {
+            runCatching { context.startActivity(Intent(Intent.ACTION_POWER_USAGE_SUMMARY)) }
+                .onFailure { runCatching { context.startActivity(Intent(Settings.ACTION_SETTINGS)) } }
+        },
+        onOpenPhoto = { uriStr ->
+            if (uriStr.isNotBlank()) {
+                runCatching {
+                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(Uri.parse(uriStr), "image/*")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(intent)
+                }
+            }
+        },
+        onToggleFocusCompleted = {
+            scope.launch { dataStoreRepo.setFocusCompletedToday(!focusCompletedToday) }
+        },
+        onToggleTask = { id ->
+            scope.launch { dataStoreRepo.toggleBriefTask(id) }
+        },
+        onAddTaskClick = { showAddTaskDialog = true },
         onOpenArticle = { article ->
             if (article.url.isNotBlank()) {
                 runCatching { CustomTabsIntent.Builder().build().launchUrl(context, article.url.toUri()) }
@@ -351,8 +476,7 @@ fun NowBriefRoot(
         },
     )
 
-    val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-    val heroTitle = briefHeadlineForHour(hour)
+    val heroTitle = briefHeadlineForHour(currentHour)
     val heroSubtitle = liveState.summary.greeting.ifBlank { "A calm look at what's ahead." }
 
     val cornerMenuButton: @Composable () -> Unit = {
@@ -413,6 +537,14 @@ fun NowBriefRoot(
                                 onClick = { showCornerMenu = false; activePage = PAGE_CONTENT_TO_INCLUDE },
                             )
                             OneUiPopupMenuRow(
+                                title = "Vitals & health",
+                                onClick = { showCornerMenu = false; activePage = PAGE_VITALS },
+                            )
+                            OneUiPopupMenuRow(
+                                title = "Add reminder",
+                                onClick = { showCornerMenu = false; showAddTaskDialog = true },
+                            )
+                            OneUiPopupMenuRow(
                                 title = "Refresh now",
                                 onClick = { showCornerMenu = false; cardActions.onRefresh() },
                             )
@@ -441,15 +573,29 @@ fun NowBriefRoot(
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val isTablet = maxWidth >= 600.dp
-        val relevantCards = remember(liveState, healthSnapshot, enabledCategories, customCards, isTablet, dismissedToday, updateInfo) {
+        val relevantCards = remember(
+            liveState, healthSnapshot, enabledCategories, customCards, isTablet, dismissedToday,
+            updateInfo, briefTasks, focusCompletedToday, dailyStepGoal, hcPermissionsGranted,
+            samsungHealthStatus, currentHour,
+        ) {
             BriefRelevanceEngine.selectRelevantCards(
                 state = liveState,
                 health = healthSnapshot,
                 enabledCategories = enabledCategories,
                 customCards = customCards,
+                hourOfDay = currentHour,
                 isTablet = isTablet,
                 dismissedKeysToday = dismissedToday,
                 hasAppUpdate = updateInfo != null,
+                tasks = briefTasks,
+                focusCompletedToday = focusCompletedToday,
+                dailyStepGoal = dailyStepGoal,
+                hcAvailable = healthRepo.isAvailable,
+                hcPermissionsGranted = hcPermissionsGranted,
+                samsungHealthInstalled = samsungHealthInstalled,
+                samsungHealthSdkBundled = samsungHealthRepo.isSdkBundled,
+                samsungHealthConnected = samsungHealthStatus.hasPermissions,
+                samsungHealthNeedsDevMode = samsungHealthStatus.needsDeveloperMode,
             )
         }
 
@@ -462,6 +608,7 @@ fun NowBriefRoot(
 
         val mainBriefContent: @Composable () -> Unit = {
             OneUiBriefAtmosphere(
+                hourOfDay = currentHour,
                 modifier = Modifier.graphicsLayer {
                     scaleX = openScale.value
                     scaleY = openScale.value
@@ -478,8 +625,10 @@ fun NowBriefRoot(
                             scope.launch {
                                 isUserPullRefreshing = true
                                 try {
+                                    currentHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
                                     briefRepo.refreshAll()
-                                    healthRepo.snapshot()
+                                    healthAggregator.getBestHealthSnapshot()
+                                    healthDiagnostics = healthAggregator.diagnostics()
                                 } finally {
                                     isUserPullRefreshing = false
                                 }
@@ -507,8 +656,17 @@ fun NowBriefRoot(
                                 bottom = navBottom + 36.dp,
                             ),
                         ) {
-                            // Exact Samsung Now Brief entrance header: twin Galaxy AI sparkles + sweeping gradient greeting
+                            // Synchronized Samsung Now Brief entrance header:
+                            // Twin Galaxy AI sparkles + sweeping greeting share one light wave & ink color,
+                            // plus the One UI "Listen" audio briefing glass pill!
                             item(key = "nb-editorial-header") {
+                                val sweepProgress = rememberNowBriefSweepProgress(
+                                    text = heroTitle,
+                                    isLoading = liveState.isLoading || isAudioPlaying,
+                                )
+                                var greetingWidthPx by remember { mutableFloatStateOf(0f) }
+                                val btnBg = if (OneUi.colors.isDark) Color(0x99262A36) else Color(0xD9FCFCFF)
+
                                 Box(
                                     Modifier
                                         .fillMaxWidth()
@@ -516,14 +674,20 @@ fun NowBriefRoot(
                                         .padding(top = if (isTablet) 4.dp else 30.dp, bottom = 6.dp),
                                 ) {
                                     Column(
-                                        Modifier.padding(start = 6.dp, end = 48.dp),
+                                        Modifier.padding(start = 6.dp, end = 98.dp),
                                         verticalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        NowBriefSparkleGlyph(isAnimating = liveState.isLoading)
+                                        NowBriefSparkleGlyph(
+                                            isAnimating = liveState.isLoading || isAudioPlaying,
+                                            sweepProgress = sweepProgress,
+                                            headerWidthPx = greetingWidthPx,
+                                        )
                                         NowBriefSweepingGreeting(
                                             text = heroTitle,
-                                            isLoading = liveState.isLoading,
+                                            isLoading = liveState.isLoading || isAudioPlaying,
                                             fontSize = if (isTablet) 30.sp else 34.sp,
+                                            sweepProgress = sweepProgress,
+                                            onMeasuredWidthPx = { greetingWidthPx = it },
                                         )
                                         Text(
                                             text = heroSubtitle,
@@ -531,7 +695,33 @@ fun NowBriefRoot(
                                             color = OneUi.colors.onSurface.copy(alpha = 0.84f),
                                         )
                                     }
-                                    Box(Modifier.align(Alignment.TopEnd).padding(top = 24.dp)) {
+                                    Row(
+                                        Modifier.align(Alignment.TopEnd).padding(top = 24.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Box(
+                                            Modifier
+                                                .size(38.dp)
+                                                .clip(CircleShape)
+                                                .background(if (isAudioPlaying) OneUi.colors.accent else btnBg)
+                                                .border(0.75.dp, OneUi.colors.glassRim, CircleShape)
+                                                .recoilClickable(RecoilKind.Button, CircleShape) {
+                                                    audioPlayer.toggleSpeak(
+                                                        heroTitle = heroTitle,
+                                                        heroSubtitle = heroSubtitle,
+                                                        cards = relevantCards,
+                                                        state = liveState,
+                                                        health = healthSnapshot,
+                                                    )
+                                                },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            NowBriefAudioWaveIcon(
+                                                isPlaying = isAudioPlaying,
+                                                color = if (isAudioPlaying) OneUiGray.G01 else OneUi.colors.onSurface,
+                                            )
+                                        }
                                         cornerMenuButton()
                                     }
                                 }
@@ -555,14 +745,14 @@ fun NowBriefRoot(
                                         Column(Modifier.weight(1f)) {
                                             leftCol.forEachIndexed { idx, card ->
                                                 NowBriefStaggeredItem(index = idx * 2) {
-                                                    RelevantBriefBlock(card, liveState, waterCups, isTablet = true, actions = cardActions)
+                                                    RelevantBriefBlock(card, liveState, waterCups, dailyStepGoal, isTablet = true, actions = cardActions)
                                                 }
                                             }
                                         }
                                         Column(Modifier.weight(1f)) {
                                             rightCol.forEachIndexed { idx, card ->
                                                 NowBriefStaggeredItem(index = idx * 2 + 1) {
-                                                    RelevantBriefBlock(card, liveState, waterCups, isTablet = true, actions = cardActions)
+                                                    RelevantBriefBlock(card, liveState, waterCups, dailyStepGoal, isTablet = true, actions = cardActions)
                                                 }
                                             }
                                         }
@@ -572,7 +762,7 @@ fun NowBriefRoot(
                                 // Phone single-column feed with One UI staggered upward reveal
                                 items(relevantCards.size, key = { relevantCards[it].stableKey }) { idx ->
                                     NowBriefStaggeredItem(index = idx) {
-                                        RelevantBriefBlock(relevantCards[idx], liveState, waterCups, isTablet = isTablet, actions = cardActions)
+                                        RelevantBriefBlock(relevantCards[idx], liveState, waterCups, dailyStepGoal, isTablet = isTablet, actions = cardActions)
                                     }
                                 }
                             }
@@ -594,11 +784,17 @@ fun NowBriefRoot(
                 } else {
                     val backToBriefAction = OneUiAction(painterResource(R.drawable.nb_ic_back), "Back") { activePage = PAGE_BRIEF }
                     val refreshAction = OneUiAction(painterResource(R.drawable.nb_ic_refresh), "Refresh", cardActions.onRefresh)
+                    val vitalsSubtitle = when {
+                        samsungHealthStatus.hasPermissions && hcPermissionsGranted -> "Samsung Health · Health Connect"
+                        samsungHealthStatus.hasPermissions -> "Samsung Health · Live"
+                        hcPermissionsGranted -> "Health Connect · Live"
+                        else -> "On-device vitals"
+                    }
                     val (pageTitle, pageSub, pageListState) = when (activePage) {
                         PAGE_WEATHER -> Triple("Weather", liveState.weather.cityName, weatherListState)
                         PAGE_NEWS -> Triple("Headlines", "${liveState.news.size} keyless RSS stories", newsListState)
                         PAGE_CONTENT_TO_INCLUDE -> Triple("Content to include", "${enabledCategories.size} of ${BriefCategory.entries.size} enabled", contentListState)
-                        else -> Triple("Vitals & health", "Health Connect & Now Bar", vitalsListState)
+                        else -> Triple("Vitals & health", vitalsSubtitle, vitalsListState)
                     }
                     OneUiHeroScaffold(
                         title = pageTitle,
@@ -609,6 +805,7 @@ fun NowBriefRoot(
                         listState = pageListState,
                         backAction = backToBriefAction,
                         transparentBackground = activePage != PAGE_CONTENT_TO_INCLUDE,
+                        compactHeader = activePage == PAGE_VITALS || activePage == PAGE_WEATHER || activePage == PAGE_NEWS,
                         maxContentWidth = 680.dp,
                     ) {
                         when (activePage) {
@@ -634,8 +831,16 @@ fun NowBriefRoot(
                             )
                             else -> vitalsTabContent(
                                 healthSnapshot = healthSnapshot,
+                                healthDiagnostics = healthDiagnostics,
                                 hcAvailable = healthRepo.isAvailable,
                                 hcPermissionsGranted = hcPermissionsGranted,
+                                samsungHealthSdkBundled = samsungHealthRepo.isSdkBundled,
+                                samsungHealthInstalled = samsungHealthInstalled,
+                                samsungHealthConnected = samsungHealthStatus.hasPermissions,
+                                samsungHealthStatusMessage = samsungHealthStatus.lastError,
+                                activityRecognitionGranted = activityRecognitionGranted,
+                                dailyStepGoal = dailyStepGoal,
+                                onSetDailyStepGoal = { goal -> scope.launch { dataStoreRepo.setDailyStepGoal(goal) } },
                                 waterCups = waterCups,
                                 onAddWater = {
                                     waterCups = (waterCups + 1).coerceAtMost(20)
@@ -645,8 +850,23 @@ fun NowBriefRoot(
                                     waterCups = (waterCups - 1).coerceAtLeast(0)
                                     scope.launch { dataStoreRepo.saveWaterCups(waterCups) }
                                 },
+                                onConnectSamsungHealth = cardActions.onConnectSamsungHealth,
                                 onRequestHealthPermissions = { hcPermissionLauncher.launch(healthRepo.requiredPermissions) },
-                                onRefreshHealth = { scope.launch { healthRepo.snapshot() } },
+                                onRequestActivityRecognition = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                        activityRecognitionLauncher.launch(Manifest.permission.ACTIVITY_RECOGNITION)
+                                    }
+                                },
+                                onOpenSamsungHealth = cardActions.onOpenSamsungHealth,
+                                onOpenHealthConnectSettings = {
+                                    runCatching { context.startActivity(HealthAggregator.openHealthConnectIntent()) }
+                                },
+                                onRefreshHealth = {
+                                    scope.launch {
+                                        healthAggregator.getBestHealthSnapshot()
+                                        healthDiagnostics = healthAggregator.diagnostics()
+                                    }
+                                },
                                 speed = speed,
                                 speedUnit = speedUnit,
                                 compactSpeed = compactSpeed,
@@ -707,6 +927,42 @@ fun NowBriefRoot(
             onDeleteCard = { id -> scope.launch { dataStoreRepo.deleteCustomBriefCard(id) } },
             onDismiss = { showCustomCardsDialog = false },
         )
+    }
+
+    if (showAddTaskDialog) {
+        var taskDraft by remember { mutableStateOf("") }
+        Dialog(onDismissRequest = { showAddTaskDialog = false }) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(OneUiShapes.Panel)
+                    .background(OneUi.colors.surface)
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Add reminder", style = OneUi.type.sectionHeader, color = OneUi.colors.onSurface)
+                Text(
+                    "Pin a quick reminder or task directly in your Now Brief feed.",
+                    style = OneUi.type.listSecondary,
+                    color = OneUi.colors.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = taskDraft,
+                    onValueChange = { taskDraft = it },
+                    label = { Text("What do you want to remember?") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    OneUiTextButton("Cancel") { showAddTaskDialog = false }
+                    Spacer(Modifier.width(8.dp))
+                    OneUiCapsuleButton("Add", emphasized = true, enabled = taskDraft.isNotBlank()) {
+                        scope.launch { dataStoreRepo.addBriefTask(taskDraft) }
+                        showAddTaskDialog = false
+                    }
+                }
+            }
+        }
     }
 
     // One UI 9 Update Dialog
@@ -788,8 +1044,12 @@ private fun estimatedTabletCardHeight(card: com.kakao.taxi.data.RelevantBriefCar
     is com.kakao.taxi.data.RelevantBriefCard.DeviceBatteries -> 210 + card.besDevices.size * 32
     is com.kakao.taxi.data.RelevantBriefCard.Events -> if (card.events.size == 1) 110 else 160 + card.events.size * 42
     is com.kakao.taxi.data.RelevantBriefCard.Gallery -> 240
-    is com.kakao.taxi.data.RelevantBriefCard.Sleep -> 200
-    is com.kakao.taxi.data.RelevantBriefCard.Energy -> 200
+    is com.kakao.taxi.data.RelevantBriefCard.Sleep -> 220
+    is com.kakao.taxi.data.RelevantBriefCard.Energy -> 240
+    is com.kakao.taxi.data.RelevantBriefCard.NextAlarm -> 195
+    is com.kakao.taxi.data.RelevantBriefCard.FocusAndTasks -> 170 + card.tasks.size * 34
+    is com.kakao.taxi.data.RelevantBriefCard.DailyRecap -> 210
+    is com.kakao.taxi.data.RelevantBriefCard.HealthSetup -> 185
     is com.kakao.taxi.data.RelevantBriefCard.YouTube -> 200
     is com.kakao.taxi.data.RelevantBriefCard.Music -> 165
     is com.kakao.taxi.data.RelevantBriefCard.NanoBanana -> 175

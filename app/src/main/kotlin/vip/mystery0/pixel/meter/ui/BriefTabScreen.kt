@@ -56,10 +56,13 @@ import androidx.compose.ui.unit.sp
 import com.kakao.taxi.R
 import com.kakao.taxi.ai.AiCoreAvailability
 import com.kakao.taxi.data.BriefMoment
+import com.kakao.taxi.data.BriefRelevanceEngine
 import com.kakao.taxi.data.RelevantBriefCard
 import com.kakao.taxi.data.model.BesDeviceBattery
 import com.kakao.taxi.data.model.BriefState
+import com.kakao.taxi.data.model.BriefTaskItem
 import com.kakao.taxi.data.model.CustomBriefCard
+import com.kakao.taxi.data.model.DailyFocus
 import com.kakao.taxi.data.model.MusicRecommendation
 import com.kakao.taxi.data.model.NewsArticle
 import com.kakao.taxi.data.model.SiConnectionStatus
@@ -98,6 +101,18 @@ data class BriefCardActions(
     val onOpenWeatherDetail: () -> Unit,
     val onOpenNewsDetail: () -> Unit,
     val onOpenVitalsDetail: () -> Unit,
+    val onRequestHealthPermissions: () -> Unit,
+    val onConnectSamsungHealth: () -> Unit,
+    val onOpenSamsungHealth: () -> Unit,
+    val onQuickAddWater: () -> Unit,
+    val onOpenClock: () -> Unit,
+    val onOpenDndSettings: () -> Unit,
+    val onOpenCalendar: (Long) -> Unit,
+    val onOpenDeviceCare: () -> Unit,
+    val onOpenPhoto: (String) -> Unit,
+    val onToggleFocusCompleted: () -> Unit,
+    val onToggleTask: (String) -> Unit,
+    val onAddTaskClick: () -> Unit,
     val onOpenArticle: (NewsArticle) -> Unit,
     val onOpenMaps: (String) -> Unit,
     val onOpenYouTubeSearch: (String) -> Unit,
@@ -123,6 +138,7 @@ fun RelevantBriefBlock(
     card: RelevantBriefCard,
     state: BriefState,
     waterCups: Int,
+    dailyStepGoal: Int = 8000,
     isTablet: Boolean,
     actions: BriefCardActions,
     modifier: Modifier = Modifier,
@@ -158,6 +174,7 @@ fun RelevantBriefBlock(
                     events = card.events,
                     isTomorrowPreview = card.isTomorrowPreview,
                     imminentMinutes = card.imminentMinutes,
+                    onOpenEvent = actions.onOpenCalendar,
                 )
             }
             is RelevantBriefCard.Travel -> {
@@ -181,7 +198,13 @@ fun RelevantBriefBlock(
                 )
             }
             is RelevantBriefCard.Energy -> {
-                EnergyScoreBriefCard(health = card.health, waterCups = waterCups, onOpenDetail = actions.onOpenVitalsDetail)
+                EnergyScoreBriefCard(
+                    health = card.health,
+                    waterCups = waterCups,
+                    dailyStepGoal = dailyStepGoal,
+                    onQuickAddWater = actions.onQuickAddWater,
+                    onOpenDetail = actions.onOpenVitalsDetail,
+                )
             }
             is RelevantBriefCard.DigitalWellbeing -> {
                 DigitalWellbeingBarCard(
@@ -203,6 +226,7 @@ fun RelevantBriefBlock(
                     mgmt = state.telemetry.deviceManagement,
                     siIndexedCount = state.siSnapshot.stats?.totalItems ?: 0,
                     updateAvailable = card.updateAvailable,
+                    onOpenDeviceCare = actions.onOpenDeviceCare,
                 )
             }
             is RelevantBriefCard.CarInfo -> {
@@ -224,7 +248,7 @@ fun RelevantBriefBlock(
                 }
             }
             is RelevantBriefCard.Gallery -> {
-                GalleryStoriesBriefCard(photos = card.photos)
+                GalleryStoriesBriefCard(photos = card.photos, onOpenPhoto = actions.onOpenPhoto)
             }
             is RelevantBriefCard.News -> {
                 HeadlinesBriefCard(state = state, onOpenArticle = actions.onOpenArticle, onOpenAllNews = actions.onOpenNewsDetail)
@@ -251,6 +275,49 @@ fun RelevantBriefBlock(
                         }
                     }
                 }
+            }
+            is RelevantBriefCard.HealthSetup -> {
+                HealthSetupBriefCard(
+                    samsungHealthInstalled = card.samsungHealthInstalled,
+                    samsungHealthSdkBundled = card.samsungHealthSdkBundled,
+                    samsungHealthNeedsDevMode = card.samsungHealthNeedsDevMode,
+                    onConnectSamsungHealth = actions.onConnectSamsungHealth,
+                    onAllowHealthConnect = actions.onRequestHealthPermissions,
+                    onOpenSamsungHealth = actions.onOpenSamsungHealth,
+                    onOpenVitals = actions.onOpenVitalsDetail,
+                )
+            }
+            is RelevantBriefCard.WellbeingSetup -> {
+                FrostedBriefCard(onClick = actions.onOpenDeviceCare) {
+                    Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Digital Wellbeing", style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = OneUi.colors.onSurface)
+                        Text("Grant Usage Access so NowBrief can show your daily screen time and weekly app breakdown.", style = OneUi.type.body, color = OneUi.colors.onSurfaceVariant)
+                    }
+                }
+            }
+            is RelevantBriefCard.NextAlarm -> {
+                NextAlarmBriefCard(
+                    card = card,
+                    onOpenClock = actions.onOpenClock,
+                    onOpenDnd = actions.onOpenDndSettings,
+                )
+            }
+            is RelevantBriefCard.FocusAndTasks -> {
+                FocusAndTasksBriefCard(
+                    focus = card.focus,
+                    tasks = card.tasks,
+                    focusCompleted = card.focusCompleted,
+                    onToggleFocus = actions.onToggleFocusCompleted,
+                    onToggleTask = actions.onToggleTask,
+                    onAddTask = actions.onAddTaskClick,
+                )
+            }
+            is RelevantBriefCard.DailyRecap -> {
+                DailyRecapBriefCard(
+                    card = card,
+                    state = state,
+                    waterCups = waterCups,
+                )
             }
         }
     }
@@ -387,23 +454,42 @@ private fun CardCornerActionDot(
 }
 
 // ─── COMPACT SAMSUNG EVENT CARD (| 14:30  Esercizi style!) ────────────
+private fun cleanEventSubtitle(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isBlank()) return ""
+    // Strip leading "2026-12-26 01:00 • " prefix emitted by System Intelligence
+    val stripped = trimmed.replace(Regex("""^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}\s*[•·-]\s*"""), "").trim()
+    return stripped
+}
+
 @Composable
 private fun EventsSmartBriefCard(
     events: List<SiContextItem>,
     isTomorrowPreview: Boolean,
     imminentMinutes: Int? = null,
+    onOpenEvent: (Long) -> Unit = {},
 ) {
     val c = OneUi.colors
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
     val dayTimeFmt = remember { SimpleDateFormat("EEE HH:mm", Locale.getDefault()) }
+    val dayOnlyFmt = remember { SimpleDateFormat("EEE", Locale.getDefault()) }
+
+    fun formatEventTime(ev: SiContextItem): String {
+        if (ev.timestampMs <= 0L) return ""
+        val isAllDay = BriefRelevanceEngine.isAllDayTimestamp(ev)
+        return when {
+            isAllDay && isTomorrowPreview -> "${dayOnlyFmt.format(Date(ev.timestampMs))} · All day"
+            isAllDay -> "All day"
+            isTomorrowPreview -> dayTimeFmt.format(Date(ev.timestampMs))
+            else -> timeFmt.format(Date(ev.timestampMs))
+        }
+    }
 
     if (events.size == 1) {
         // Ultra-clean single-pill Samsung Now Brief event card
         val ev = events.first()
-        val timeStr = if (ev.timestampMs > 0L) {
-            (if (isTomorrowPreview) dayTimeFmt else timeFmt).format(Date(ev.timestampMs))
-        } else ""
-        FrostedBriefCard {
+        val timeStr = formatEventTime(ev)
+        FrostedBriefCard(onClick = { onOpenEvent(ev.timestampMs) }) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -437,11 +523,14 @@ private fun EventsSmartBriefCard(
         Column(Modifier.padding(horizontal = 20.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             events.take(4).forEachIndexed { idx, ev ->
                 if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = c.divider)
-                val timeStr = if (ev.timestampMs > 0L) {
-                    (if (isTomorrowPreview) dayTimeFmt else timeFmt).format(Date(ev.timestampMs))
-                } else ""
+                val timeStr = formatEventTime(ev)
+                val cleanSub = cleanEventSubtitle(ev.subtitle)
                 Row(
-                    Modifier.fillMaxWidth(),
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .recoilClickable(RecoilKind.List, RoundedCornerShape(12.dp)) { onOpenEvent(ev.timestampMs) }
+                        .padding(vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -451,8 +540,8 @@ private fun EventsSmartBriefCard(
                     }
                     Column(Modifier.weight(1f)) {
                         Text(ev.title, style = OneUi.type.body.copy(fontWeight = FontWeight.Medium), color = c.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (ev.subtitle.isNotBlank()) {
-                            Text(ev.subtitle, style = OneUi.type.caption, color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (cleanSub.isNotBlank()) {
+                            Text(cleanSub, style = OneUi.type.caption, color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -689,7 +778,8 @@ private fun SleepScoreBriefCard(
     onOpenDetail: () -> Unit,
 ) {
     val c = OneUi.colors
-    val score = computeSleepScore(sleep)
+    val isOfficial = sleep.officialSleepScore != null
+    val score = sleep.officialSleepScore ?: computeSleepScore(sleep)
     val rating = when {
         score >= 85 -> "Excellent"
         score >= 70 -> "Good"
@@ -703,24 +793,44 @@ private fun SleepScoreBriefCard(
     FrostedBriefCard(onClick = onOpenDetail) {
         Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Sleep score", style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = c.onSurface)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Sleep score", style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = c.onSurface)
+                    if (isOfficial) {
+                        Text("Samsung Health", style = OneUi.type.caption, color = c.accent)
+                    }
+                }
                 CardCornerActionDot(onClick = onOpenDetail)
             }
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                Column(Modifier.width(88.dp)) {
+                Column(Modifier.width(96.dp)) {
                     Text(score.toString(), style = OneUi.type.displayBold.copy(fontSize = 42.sp, lineHeight = 46.sp), color = c.onSurface)
                     Spacer(Modifier.height(4.dp))
                     Text(rating, style = OneUi.type.body.copy(fontWeight = FontWeight.SemiBold), color = c.accent)
+                    val durH = sleep.actualMinutes / 60
+                    val durM = sleep.actualMinutes % 60
+                    Text("${durH}h ${durM}m", style = OneUi.type.caption, color = c.onSurfaceVariant)
                 }
                 Column(Modifier.weight(1f)) {
                     SleepHypnogramCanvas(segments = sleep.segments, modifier = Modifier.fillMaxWidth().height(64.dp))
                     Spacer(Modifier.height(6.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(startStr, style = OneUi.type.caption, color = c.onSurfaceVariant)
+                        Text("${sleep.efficiency}% eff.", style = OneUi.type.caption, color = c.onSurfaceTertiary)
                         Text(endStr, style = OneUi.type.caption, color = c.onSurfaceVariant)
                     }
                 }
+            }
+            if (sleep.hasStageData && (sleep.deepMinutes > 0 || sleep.remMinutes > 0)) {
+                Spacer(Modifier.height(10.dp))
+                HorizontalDivider(thickness = 0.5.dp, color = c.divider)
+                Spacer(Modifier.height(8.dp))
+                val stagesText = buildList {
+                    if (sleep.deepMinutes > 0) add("Deep ${sleep.deepMinutes}m")
+                    if (sleep.remMinutes > 0) add("REM ${sleep.remMinutes}m")
+                    if (sleep.lightMinutes > 0) add("Light ${sleep.lightMinutes}m")
+                }.joinToString(" · ")
+                Text(stagesText, style = OneUi.type.caption, color = c.onSurfaceVariant)
             }
         }
     }
@@ -862,11 +972,17 @@ private fun SamsungWeatherGradientCard(
 
             if (showHourlyStrip && weather.hourlyForecast.isNotEmpty()) {
                 Spacer(Modifier.height(14.dp))
+                val sunriseHour = parseHourOfDay(weather.sunrise, fallback = 6)
+                val sunsetHour = parseHourOfDay(weather.sunset, fallback = 20)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     weather.hourlyForecast.take(6).forEach { slot ->
+                        val slotHour = slot.hourLabel.substringBefore(":").toIntOrNull()
+                        val slotIsNight = if (slotHour != null) {
+                            slotHour < sunriseHour || slotHour >= sunsetHour
+                        } else isNight
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(slot.hourLabel, style = OneUi.type.caption, color = OneUiGray.G01.copy(alpha = 0.78f))
-                            WeatherIllustrationCanvas(condition = slot.condition, isNight = isNight, modifier = Modifier.size(22.dp))
+                            WeatherIllustrationCanvas(condition = slot.condition, isNight = slotIsNight, modifier = Modifier.size(22.dp))
                             Text("${slot.tempC}°", style = OneUi.type.listSecondary.copy(fontWeight = FontWeight.SemiBold), color = OneUiGray.G01)
                         }
                     }
@@ -894,19 +1010,57 @@ private fun SamsungWeatherGradientCard(
     }
 }
 
+private fun parseHourOfDay(timeLabel: String, fallback: Int): Int {
+    val clean = timeLabel.trim().uppercase()
+    val digits = clean.substringBefore(":").filter { it.isDigit() }.toIntOrNull() ?: return fallback
+    return when {
+        clean.contains("PM") && digits in 1..11 -> digits + 12
+        clean.contains("AM") && digits == 12 -> 0
+        else -> digits.coerceIn(0, 23)
+    }
+}
+
 @Composable
 private fun WeatherIllustrationCanvas(condition: String, isNight: Boolean, modifier: Modifier = Modifier) {
     Canvas(modifier) {
         val w = size.width
         val h = size.height
         val isRain = condition.contains("Rain", true) || condition.contains("Drizzle", true) || condition.contains("Storm", true)
+        val isSnow = condition.contains("Snow", true)
         val isClear = condition.contains("Clear", true)
+
+        fun drawCrescentMoon(cx: Float, cy: Float, r: Float) {
+            val moonPath = androidx.compose.ui.graphics.Path().apply {
+                addOval(androidx.compose.ui.geometry.Rect(cx - r, cy - r, cx + r, cy + r))
+            }
+            val cutoutPath = androidx.compose.ui.graphics.Path().apply {
+                addOval(androidx.compose.ui.geometry.Rect(cx - r * 0.42f, cy - r * 1.18f, cx + r * 1.38f, cy + r * 0.62f))
+            }
+            val crescent = androidx.compose.ui.graphics.Path.combine(
+                androidx.compose.ui.graphics.PathOperation.Difference,
+                moonPath,
+                cutoutPath,
+            )
+            drawPath(crescent, color = Color(0xFFFFE79A))
+        }
+
         if (isClear) {
-            drawCircle(if (isNight) Color(0xFFFFE58F) else Color(0xFFFFCE45), radius = w * 0.30f, center = Offset(w * 0.52f, h * 0.48f))
+            if (isNight) {
+                drawCrescentMoon(w * 0.48f, h * 0.52f, w * 0.30f)
+                // Subtle night star accents
+                drawCircle(Color(0xFFE6EEFF), radius = w * 0.045f, center = Offset(w * 0.78f, h * 0.28f))
+                drawCircle(Color(0xFFC8DCFF), radius = w * 0.03f, center = Offset(w * 0.72f, h * 0.68f))
+            } else {
+                drawCircle(Color(0xFFFFCE45), radius = w * 0.30f, center = Offset(w * 0.52f, h * 0.48f))
+            }
             return@Canvas
         }
-        if (!isNight && !isRain) {
-            drawCircle(Color(0xFFFFCE45), radius = w * 0.19f, center = Offset(w * 0.67f, h * 0.36f))
+        if (!isRain && !isSnow) {
+            if (isNight) {
+                drawCrescentMoon(w * 0.68f, h * 0.34f, w * 0.19f)
+            } else {
+                drawCircle(Color(0xFFFFCE45), radius = w * 0.19f, center = Offset(w * 0.67f, h * 0.36f))
+            }
         }
         val cloudColor = OneUiGray.G01.copy(alpha = 0.96f)
         drawCircle(cloudColor, radius = w * 0.22f, center = Offset(w * 0.42f, h * 0.48f))
@@ -917,24 +1071,33 @@ private fun WeatherIllustrationCanvas(condition: String, isNight: Boolean, modif
             listOf(0.32f, 0.50f, 0.68f).forEach { fx ->
                 drawLine(dropColor, Offset(w * fx, h * 0.78f), Offset(w * fx - 2.dp.toPx(), h * 0.92f), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
             }
+        } else if (isSnow) {
+            val flakeColor = OneUiGray.G01.copy(alpha = 0.92f)
+            listOf(0.32f, 0.50f, 0.68f).forEach { fx ->
+                drawCircle(flakeColor, radius = w * 0.045f, center = Offset(w * fx, h * 0.85f))
+            }
         }
     }
 }
 
-// ─── ENERGY SCORE ─────────────────────────────────────────────────────
+// ─── ENERGY SCORE + ACTIVITY + QUICK WATER ────────────────────────────
 @Composable
 private fun EnergyScoreBriefCard(
     health: HealthConnectRepository.HealthSnapshot,
     waterCups: Int,
+    dailyStepGoal: Int = 8000,
+    onQuickAddWater: () -> Unit = {},
     onOpenDetail: () -> Unit,
 ) {
     val c = OneUi.colors
-    val sleepScore = health.sleep?.primary?.let { computeSleepScore(it) }
+    val goal = dailyStepGoal.coerceAtLeast(1000)
+    val sleepScore = health.sleepScore ?: health.sleep?.primary?.let { it.officialSleepScore ?: computeSleepScore(it) }
     val steps = health.steps.takeIf { it >= 0L }
-    val energyScore = when {
-        sleepScore != null && steps != null -> ((sleepScore * 0.65f) + ((steps / 8000f).coerceIn(0f, 1f) * 35f)).roundToInt().coerceIn(40, 99)
+    val isOfficialEnergy = health.energyScore != null
+    val energyScore = health.energyScore ?: when {
+        sleepScore != null && steps != null -> ((sleepScore * 0.65f) + ((steps.toFloat() / goal).coerceIn(0f, 1f) * 35f)).roundToInt().coerceIn(40, 99)
         sleepScore != null -> sleepScore
-        steps != null -> (55 + ((steps / 8000f).coerceIn(0f, 1f) * 40f)).roundToInt()
+        steps != null -> (55 + ((steps.toFloat() / goal).coerceIn(0f, 1f) * 40f)).roundToInt().coerceIn(40, 99)
         else -> 75
     }
     val energyLabel = when {
@@ -944,23 +1107,34 @@ private fun EnergyScoreBriefCard(
     }
 
     FrostedBriefCard(onClick = onOpenDetail) {
-        Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Energy score", style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = c.onSurface)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (isOfficialEnergy) "Energy score" else "Health & energy",
+                        style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
+                        color = c.onSurface,
+                    )
+                    if (isOfficialEnergy) {
+                        Text("Samsung Health", style = OneUi.type.caption, color = c.positive)
+                    }
+                }
                 CardCornerActionDot(onClick = onOpenDetail)
             }
-            Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(energyScore.toString(), style = OneUi.type.displayBold.copy(fontSize = 42.sp, lineHeight = 46.sp), color = c.onSurface)
                     Text(energyLabel, style = OneUi.type.body.copy(fontWeight = FontWeight.SemiBold), color = c.positive)
                     val meta = buildList {
-                        if (steps != null) add("%,d steps".format(steps))
+                        if (steps != null) add("%,d / %,d steps".format(steps, goal))
+                        health.calories.takeIf { it > 0.0 }?.let { add("${it.toInt()} kcal") }
+                        health.distanceKm.takeIf { it > 0.05 }?.let { add("${"%.1f".format(it)} km") }
                         health.heartRate?.latestBpm?.let { add("$it bpm") }
-                        if (waterCups > 0) add("$waterCups cups water")
+                        health.spO2?.let { add("SpO₂ ${it.toInt()}%") }
                     }.joinToString(" · ")
                     if (meta.isNotBlank()) Text(meta, style = OneUi.type.caption, color = c.onSurfaceVariant)
                 }
+                Spacer(Modifier.width(10.dp))
                 Canvas(Modifier.size(64.dp)) {
                     drawCircle(
                         Brush.radialGradient(listOf(Color(0xFF4ADE80), Color(0xFF22C55E).copy(alpha = 0.72f), Color.Transparent), Offset(size.width * 0.42f, size.height * 0.54f), size.width * 0.46f),
@@ -970,10 +1144,37 @@ private fun EnergyScoreBriefCard(
                         Brush.radialGradient(listOf(Color(0xFF34D399), Color(0xFF10B981).copy(alpha = 0.65f), Color.Transparent), Offset(size.width * 0.62f, size.height * 0.48f), size.width * 0.42f),
                         size.width * 0.42f, Offset(size.width * 0.62f, size.height * 0.48f),
                     )
-                    // Friendly Samsung Energy mascot eyes
                     val eyeColor = OneUiGray.G95
                     drawCircle(eyeColor, radius = 2.4.dp.toPx(), center = Offset(size.width * 0.42f, size.height * 0.46f))
                     drawCircle(eyeColor, radius = 2.4.dp.toPx(), center = Offset(size.width * 0.58f, size.height * 0.46f))
+                }
+            }
+            if (steps != null) {
+                LinearProgressIndicator(
+                    progress = { (steps.toFloat() / goal).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+                    color = c.positive,
+                    trackColor = c.surfaceContainer,
+                )
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Hydration · $waterCups / 8 cups (${waterCups * 250} ml)",
+                    style = OneUi.type.caption,
+                    color = c.onSurfaceVariant,
+                )
+                Box(
+                    Modifier
+                        .clip(CircleShape)
+                        .background(c.accent.copy(alpha = 0.14f))
+                        .recoilClickable(RecoilKind.Button, CircleShape, onClick = onQuickAddWater)
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                ) {
+                    Text("+1 cup", style = OneUi.type.caption.copy(fontWeight = FontWeight.SemiBold), color = c.accent)
                 }
             }
         }
@@ -1014,11 +1215,15 @@ private fun DeviceManagementBriefCard(
     mgmt: com.kakao.taxi.data.model.DeviceManagementSnapshot,
     siIndexedCount: Int,
     updateAvailable: Boolean = false,
+    onOpenDeviceCare: () -> Unit = {},
 ) {
     val c = OneUi.colors
-    FrostedBriefCard {
+    FrostedBriefCard(onClick = onOpenDeviceCare) {
         Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Device management", style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = c.onSurface)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Device management", style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = c.onSurface)
+                CardCornerActionDot(onClick = onOpenDeviceCare)
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Column(Modifier.weight(1f)) {
                     Text("Battery", style = OneUi.type.caption, color = c.onSurfaceVariant)
@@ -1060,7 +1265,10 @@ private fun TrafficBriefCard(note: String, destination: String, city: String, on
 
 // ─── GALLERY STORIES ──────────────────────────────────────────────────
 @Composable
-private fun GalleryStoriesBriefCard(photos: List<SiContextItem>) {
+private fun GalleryStoriesBriefCard(
+    photos: List<SiContextItem>,
+    onOpenPhoto: (String) -> Unit = {},
+) {
     val c = OneUi.colors
     val context = LocalContext.current
     FrostedBriefCard {
@@ -1079,7 +1287,14 @@ private fun GalleryStoriesBriefCard(photos: List<SiContextItem>) {
                             }.getOrNull()
                         }
                     }
-                    Box(Modifier.size(width = 112.dp, height = 136.dp).clip(OneUiShapes.TileSmall).background(c.surfaceContainer), contentAlignment = Alignment.BottomStart) {
+                    Box(
+                        Modifier
+                            .size(width = 112.dp, height = 136.dp)
+                            .clip(OneUiShapes.TileSmall)
+                            .background(c.surfaceContainer)
+                            .recoilClickable(RecoilKind.Card, OneUiShapes.TileSmall) { onOpenPhoto(photo.uri) },
+                        contentAlignment = Alignment.BottomStart,
+                    ) {
                         thumb?.let { bmp -> Image(bmp.asImageBitmap(), photo.title, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize()) }
                         Box(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, OneUiGray.G100.copy(alpha = 0.7f)))).padding(8.dp)) {
                             Text(photo.shortDescription.ifBlank { photo.title }.take(28), style = OneUi.type.caption, color = OneUiGray.G01, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -1407,6 +1622,316 @@ private fun NanoBananaBriefCard(prompt: String, onCopyPrompt: () -> Unit) {
             }
             Text(prompt, style = OneUi.type.body, color = c.onSurfaceVariant)
             OneUiCapsuleButton("Copy prompt & create", emphasized = true, onClick = onCopyPrompt)
+        }
+    }
+}
+
+// ─── HEALTH SETUP CARD (Samsung Health Data SDK + Health Connect!) ───
+@Composable
+private fun HealthSetupBriefCard(
+    samsungHealthInstalled: Boolean,
+    samsungHealthSdkBundled: Boolean = false,
+    samsungHealthNeedsDevMode: Boolean = false,
+    onConnectSamsungHealth: () -> Unit = {},
+    onAllowHealthConnect: () -> Unit,
+    onOpenSamsungHealth: () -> Unit,
+    onOpenVitals: () -> Unit,
+) {
+    val c = OneUi.colors
+    FrostedBriefCard(onClick = onOpenVitals) {
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Health and wellness", style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = c.onSurface)
+                CardCornerActionDot(onClick = onOpenVitals)
+            }
+            Text(
+                when {
+                    samsungHealthSdkBundled && samsungHealthInstalled && samsungHealthNeedsDevMode ->
+                        "Turn on Developer Mode in Samsung Health (Settings → About Samsung Health → tap version 10×), then tap Connect to pull your real Energy Score & Sleep Score."
+                    samsungHealthSdkBundled && samsungHealthInstalled ->
+                        "Connect directly to Samsung Health to pull your real Energy Score, Sleep Score, steps, and heart rate privately on-device."
+                    samsungHealthInstalled ->
+                        "Grant Health Connect access so your Samsung Health steps, sleep score, and heart rate appear here privately on-device."
+                    else ->
+                        "Grant Health Connect access to bring your steps, sleep score, and heart rate right into your daily brief."
+                },
+                style = OneUi.type.body,
+                color = c.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (samsungHealthSdkBundled && samsungHealthInstalled) {
+                    OneUiCapsuleButton("Connect Samsung Health", emphasized = true, onClick = onConnectSamsungHealth)
+                    OneUiTextButton("Health Connect", onClick = onAllowHealthConnect)
+                } else {
+                    OneUiCapsuleButton("Allow Health Connect", emphasized = true, onClick = onAllowHealthConnect)
+                    if (samsungHealthInstalled) {
+                        OneUiTextButton("Samsung Health", onClick = onOpenSamsungHealth)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ─── NEXT ALARM & BEDTIME / MORNING ROUTINE CARD ──────────────────────
+@Composable
+private fun NextAlarmBriefCard(
+    card: RelevantBriefCard.NextAlarm,
+    onOpenClock: () -> Unit,
+    onOpenDnd: () -> Unit,
+) {
+    val c = OneUi.colors
+    val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    val dayFmt = remember { SimpleDateFormat("EEEE", Locale.getDefault()) }
+
+    FrostedBriefCard(onClick = onOpenClock) {
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(
+                        Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(if (card.isSet) c.accent.copy(alpha = 0.14f) else c.warning.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painterResource(R.drawable.oui_tw_ic_audio_alarm_mtrl),
+                            contentDescription = "Alarm",
+                            tint = if (card.isSet) c.accent else c.warning,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    Text(
+                        text = if (card.isBedtimeCheck) "Alarm & bedtime routine" else "Next alarm",
+                        style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
+                        color = c.onSurface,
+                    )
+                }
+                CardCornerActionDot(onClick = onOpenClock)
+            }
+
+            if (card.isSet && card.triggerTimeMs > 0L) {
+                val alarmTime = timeFmt.format(Date(card.triggerTimeMs))
+                val alarmDay = dayFmt.format(Date(card.triggerTimeMs))
+                val diffMs = (card.triggerTimeMs - System.currentTimeMillis()).coerceAtLeast(0L)
+                val h = diffMs / 3_600_000L
+                val m = (diffMs % 3_600_000L) / 60_000L
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = alarmTime,
+                        style = OneUi.type.displayBold.copy(fontSize = 38.sp, lineHeight = 42.sp),
+                        color = c.onSurface,
+                    )
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(alarmDay, style = OneUi.type.body.copy(fontWeight = FontWeight.Medium), color = c.onSurface)
+                        Text(
+                            text = if (h > 0L) "Rings in ${h}h ${m}m" else "Rings in ${m}m",
+                            style = OneUi.type.caption,
+                            color = c.accent,
+                        )
+                    }
+                }
+            } else {
+                Text(
+                    "No alarm is currently scheduled for tomorrow morning. Tap below to set one in Clock.",
+                    style = OneUi.type.body,
+                    color = c.onSurfaceVariant,
+                )
+            }
+
+            if (card.isBedtimeCheck) {
+                HorizontalDivider(thickness = 0.5.dp, color = c.divider)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OneUiCapsuleButton(
+                        text = if (card.isSet) "Adjust alarm" else "Set alarm",
+                        emphasized = !card.isSet,
+                        onClick = onOpenClock,
+                    )
+                    Box(
+                        Modifier
+                            .clip(CircleShape)
+                            .background(if (card.isDndActive) c.accent.copy(alpha = 0.16f) else c.surfaceContainer)
+                            .recoilClickable(RecoilKind.Button, CircleShape, onClick = onOpenDnd)
+                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                    ) {
+                        Text(
+                            text = if (card.isDndActive) "Do Not Disturb · On" else "Do Not Disturb",
+                            style = OneUi.type.caption.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (card.isDndActive) c.accent else c.onSurface,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ─── INTERACTIVE DAILY FOCUS & QUICK REMINDERS CARD ───────────────────
+@Composable
+private fun FocusAndTasksBriefCard(
+    focus: DailyFocus?,
+    tasks: List<BriefTaskItem>,
+    focusCompleted: Boolean,
+    onToggleFocus: () -> Unit,
+    onToggleTask: (String) -> Unit,
+    onAddTask: () -> Unit,
+) {
+    val c = OneUi.colors
+    FrostedBriefCard {
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Focus & reminders", style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = c.onSurface)
+                Box(
+                    Modifier
+                        .clip(CircleShape)
+                        .background(c.accent.copy(alpha = 0.14f))
+                        .recoilClickable(RecoilKind.Button, CircleShape, onClick = onAddTask)
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                ) {
+                    Text("+ Add", style = OneUi.type.caption.copy(fontWeight = FontWeight.SemiBold), color = c.accent)
+                }
+            }
+
+            if (focus != null && focus.goal.isNotBlank()) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .recoilClickable(RecoilKind.List, RoundedCornerShape(12.dp), onClick = onToggleFocus)
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        painterResource(R.drawable.oui_ms_check_circle),
+                        contentDescription = "Toggle focus",
+                        tint = if (focusCompleted) c.positive else c.onSurfaceTertiary,
+                        modifier = Modifier.padding(top = 2.dp).size(20.dp),
+                    )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = focus.goal,
+                            style = OneUi.type.body.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                textDecoration = if (focusCompleted) TextDecoration.LineThrough else TextDecoration.None,
+                            ),
+                            color = if (focusCompleted) c.onSurfaceVariant else c.onSurface,
+                        )
+                        if (focus.steps.isNotBlank()) {
+                            Text(focus.steps, style = OneUi.type.caption, color = c.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+
+            tasks.take(5).forEach { task ->
+                HorizontalDivider(thickness = 0.5.dp, color = c.divider)
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .recoilClickable(RecoilKind.List, RoundedCornerShape(12.dp)) { onToggleTask(task.id) }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        painterResource(R.drawable.oui_ms_check_circle),
+                        contentDescription = "Toggle reminder",
+                        tint = if (task.done) c.positive else c.accent,
+                        modifier = Modifier.size(19.dp),
+                    )
+                    Text(
+                        text = task.title,
+                        style = OneUi.type.body.copy(
+                            textDecoration = if (task.done) TextDecoration.LineThrough else TextDecoration.None,
+                        ),
+                        color = if (task.done) c.onSurfaceTertiary else c.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ─── AI DAILY RECAP / EVENING WRAP-UP CARD ────────────────────────────
+@Composable
+private fun DailyRecapBriefCard(
+    card: RelevantBriefCard.DailyRecap,
+    state: BriefState,
+    waterCups: Int,
+) {
+    val c = OneUi.colors
+    FrostedBriefCard {
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(
+                    Modifier.size(28.dp).clip(CircleShape).background(Brush.linearGradient(OneUiAiGradient.Stops)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(painterResource(R.drawable.oui_tw_ic_ai_assistant), null, tint = OneUiGray.G01, modifier = Modifier.size(15.dp))
+                }
+                Text(
+                    text = if (card.isEveningWrapUp) "Daily wrap-up" else "On-device AI brief",
+                    style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
+                    color = c.onSurface,
+                )
+            }
+            if (card.daySummary.isNotBlank()) {
+                Text(card.daySummary, style = OneUi.type.body, color = c.onSurface)
+            }
+            if (card.personalSummary.isNotBlank() && card.personalSummary != card.daySummary) {
+                Text(card.personalSummary, style = OneUi.type.listSecondary, color = c.onSurfaceVariant)
+            }
+            if (card.isEveningWrapUp) {
+                val wbMins = state.telemetry.wellbeing.totalMinutesToday
+                val chips = buildList {
+                    if (wbMins > 0L) {
+                        val h = wbMins / 60
+                        val m = wbMins % 60
+                        add(if (h > 0L) "Screen ${h}h ${m}m" else "Screen ${m}m")
+                    }
+                    if (waterCups > 0) add("$waterCups cups water")
+                    val photoCount = state.telemetry.galleryStories.size
+                    if (photoCount > 0) add("$photoCount photos")
+                }
+                if (chips.isNotEmpty()) {
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        chips.forEach { label ->
+                            Box(
+                                Modifier
+                                    .clip(CircleShape)
+                                    .background(c.surfaceContainer)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Text(label, style = OneUi.type.caption.copy(fontWeight = FontWeight.Medium), color = c.onSurface)
+                            }
+                        }
+                    }
+                }
+            }
+            card.tips.forEach { tip ->
+                Text("• $tip", style = OneUi.type.caption, color = c.onSurfaceVariant)
+            }
+            if (card.quote.isNotBlank()) {
+                HorizontalDivider(thickness = 0.5.dp, color = c.divider)
+                Text("“${card.quote}”", style = OneUi.type.caption, color = c.onSurfaceTertiary)
+            }
         }
     }
 }

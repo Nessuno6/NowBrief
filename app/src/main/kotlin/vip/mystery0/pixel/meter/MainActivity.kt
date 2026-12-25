@@ -14,8 +14,10 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import com.kakao.taxi.bes.BesBatteryClient
 import com.kakao.taxi.data.repository.DataStoreRepository
+import com.kakao.taxi.data.repository.HealthAggregator
 import com.kakao.taxi.data.repository.HealthConnectRepository
 import com.kakao.taxi.data.repository.NowBriefRepository
+import com.kakao.taxi.data.repository.SamsungHealthDataRepository
 import com.kakao.taxi.oneui.OneUiTheme
 import com.kakao.taxi.si.SystemIntelligenceClient
 import com.kakao.taxi.ui.MainViewModel
@@ -26,6 +28,8 @@ class MainActivity : ComponentActivity() {
     private val viewModel by viewModels<MainViewModel>()
     private val briefRepository: NowBriefRepository by inject()
     private val healthRepository: HealthConnectRepository by inject()
+    private val samsungHealthRepository: SamsungHealthDataRepository by inject()
+    private val healthAggregator: HealthAggregator by inject()
     private val dataStoreRepository: DataStoreRepository by inject()
     private val siClient: SystemIntelligenceClient by inject()
     private val besClient: BesBatteryClient by inject()
@@ -47,6 +51,8 @@ class MainActivity : ComponentActivity() {
                     viewModel = viewModel,
                     briefRepo = briefRepository,
                     healthRepo = healthRepository,
+                    samsungHealthRepo = samsungHealthRepository,
+                    healthAggregator = healthAggregator,
                     dataStoreRepo = dataStoreRepository,
                     siClient = siClient,
                     besClient = besClient,

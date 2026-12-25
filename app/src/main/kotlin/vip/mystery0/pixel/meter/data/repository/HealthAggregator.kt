@@ -54,6 +54,9 @@ data class HealthDiagnostics(
     val sleepRecordsAvailable: Boolean,
     val heartRateRecordsAvailable: Boolean,
     val samsungHealthInstalled: Boolean,
+    val samsungHealthSdkBundled: Boolean = false,
+    val samsungHealthConnected: Boolean = false,
+    val samsungHealthNeedsDevMode: Boolean = false,
     val googleFitInstalled: Boolean,
     val deviceSensorAvailable: Boolean,
     val activeSourceLabel: String,
@@ -65,6 +68,7 @@ class HealthAggregator(
     private val context: Context,
     private val hcRepo: HealthConnectRepository,
     private val dataStore: DataStoreRepository,
+    private val samsungHealthRepo: SamsungHealthDataRepository = SamsungHealthDataRepository(context),
 ) {
 
     // ── App presence checks (does NOT mean they're syncing to HC) ──────────
@@ -117,29 +121,55 @@ class HealthAggregator(
     suspend fun getBestHealthSnapshot(): HealthConnectRepository.HealthSnapshot = withContext(Dispatchers.IO) {
         val mode = HealthSourceMode.fromKey(dataStore.getHealthSourceMode())
 
+        val shSnap = if (mode != HealthSourceMode.DEVICE_SENSORS && samsungHealthRepo.isSdkBundled && samsungHealthRepo.isSamsungHealthInstalled) {
+            runCatching { samsungHealthRepo.readSnapshot() }.getOrNull()
+        } else null
+
         var snap = if (mode == HealthSourceMode.DEVICE_SENSORS) {
             HealthConnectRepository.HealthSnapshot(
                 batteryLevel = hcRepo.readBatteryLevel(),
                 batteryCharging = hcRepo.readBatteryCharging(),
-                source = "device_sensors"
+                source = "device_sensors",
             )
         } else {
-            hcRepo.snapshot()
+            val hcSnap = hcRepo.snapshot()
+            if (shSnap != null && shSnap.hasAnyData) {
+                val mergedSleep = shSnap.sleep ?: hcSnap.sleep
+                val mergedSleepScore = shSnap.sleepScore ?: mergedSleep?.primary?.officialSleepScore
+                hcSnap.copy(
+                    steps = if (shSnap.steps >= 0L) shSnap.steps else hcSnap.steps,
+                    calories = if (shSnap.activeCalories >= 0.0) shSnap.activeCalories else hcSnap.calories,
+                    distanceKm = if (shSnap.distanceKm >= 0.0) shSnap.distanceKm else hcSnap.distanceKm,
+                    spO2 = shSnap.spO2 ?: hcSnap.spO2,
+                    heartRate = shSnap.heartRate ?: hcSnap.heartRate,
+                    sleep = mergedSleep,
+                    energyScore = shSnap.energyScore,
+                    sleepScore = mergedSleepScore,
+                    source = if (hcSnap.source == "health_connect") "samsung_health+health_connect" else "samsung_health",
+                )
+            } else {
+                hcSnap
+            }
         }
 
         // Steps fallback chain (skip if user pinned HEALTH_CONNECT explicitly)
-        if (mode != HealthSourceMode.HEALTH_CONNECT && snap.steps < 0) {
-            val counterSteps = hcRepo.readNativeSteps()
+        if (mode != HealthSourceMode.HEALTH_CONNECT && snap.steps <= 0) {
+            val rawCounter = hcRepo.readNativeSteps()
+            val dailyCounter = if (rawCounter >= 0L) dataStore.getDailySteps(rawCounter) else -1L
             snap = when {
-                counterSteps >= 0 -> snap.copy(
-                    steps = counterSteps,
-                    source = if (snap.source == "health_connect") "health_connect+sensor" else "device_sensors"
+                dailyCounter >= 0L -> snap.copy(
+                    steps = dailyCounter,
+                    source = when {
+                        snap.source.startsWith("samsung_health") -> "${snap.source}+sensor"
+                        snap.source == "health_connect" -> "health_connect+sensor"
+                        else -> "device_sensors"
+                    },
                 )
                 else -> {
                     val detectorCount = dataStore.getStepDetectorCountToday()
                     if (detectorCount > 0) snap.copy(
                         steps = detectorCount.toLong(),
-                        source = if (snap.source == "health_connect") "health_connect+detector" else "device_sensors_detector"
+                        source = if (snap.source == "health_connect") "health_connect+detector" else "device_sensors_detector",
                     ) else snap
                 }
             }
@@ -150,6 +180,8 @@ class HealthAggregator(
         if (snap.steps >= 0) toCache["steps"] = snap.steps.toString()
         if (snap.calories >= 0) toCache["calories"] = snap.calories.toString()
         if (snap.distanceKm >= 0) toCache["distanceKm"] = snap.distanceKm.toString()
+        snap.energyScore?.let { toCache["energyScore"] = it.toString() }
+        snap.sleepScore?.let { toCache["sleepScore"] = it.toString() }
         snap.heartRate?.latestBpm?.let { toCache["hr"] = it.toString() }
         snap.sleep?.primary?.actualMinutes?.takeIf { it > 0 }?.let { toCache["sleepMin"] = it.toString() }
         if (toCache.isNotEmpty()) {
@@ -157,19 +189,28 @@ class HealthAggregator(
             dataStore.cacheHealthSnapshot(toCache)
         }
 
-        // Cold-boot fallback: nothing read yet at all -> use last cached values (any age)
-        if (snap.steps < 0 && snap.calories < 0 && snap.distanceKm < 0 && snap.sleep == null && snap.heartRate == null) {
-            val cached = dataStore.getCachedHealthSnapshotAnyAge()
+        // Cold-boot / empty fallback: fill from same-day cache first, then any-age cache
+        if (snap.steps < 0 && snap.calories < 0 && snap.distanceKm < 0 &&
+            snap.sleep == null && snap.heartRate == null && snap.energyScore == null
+        ) {
+            val cached = dataStore.getCachedHealthSnapshot().ifEmpty { dataStore.getCachedHealthSnapshotAnyAge() }
             if (cached.isNotEmpty()) {
+                val cachedHr = cached["hr"]?.toIntOrNull()?.let { bpm ->
+                    HealthConnectRepository.HeartRateResult(bpm, bpm, bpm, bpm, bpm)
+                }
                 snap = snap.copy(
                     steps = cached["steps"]?.toLongOrNull() ?: snap.steps,
                     calories = cached["calories"]?.toDoubleOrNull() ?: snap.calories,
                     distanceKm = cached["distanceKm"]?.toDoubleOrNull() ?: snap.distanceKm,
-                    source = "${snap.source}_cached"
+                    energyScore = cached["energyScore"]?.toIntOrNull() ?: snap.energyScore,
+                    sleepScore = cached["sleepScore"]?.toIntOrNull() ?: snap.sleepScore,
+                    heartRate = cachedHr ?: snap.heartRate,
+                    source = "${snap.source}_cached",
                 )
             }
         }
 
+        hcRepo.publishSnapshot(snap)
         snap
     }
 
@@ -181,8 +222,11 @@ class HealthAggregator(
         val permsOk = if (hcAvailable) hcRepo.hasPermissions() else false
         val samsungInstalled = isSamsungHealthInstalled()
         val fitInstalled = isGoogleFitInstalled()
+        val shBundled = samsungHealthRepo.isSdkBundled
+        val shConnected = if (shBundled && samsungInstalled) samsungHealthRepo.hasAnyPermissions() else false
+        val shStatus = samsungHealthRepo.status.value
 
-        val snap = if (hcAvailable && permsOk) hcRepo.snapshot() else null
+        val snap = hcRepo.liveSnapshot.value
         val stepsAvail = (snap?.steps ?: -1L) >= 0
         val sleepAvail = snap?.sleep?.primary != null
         val hrAvail = snap?.heartRate != null
@@ -191,25 +235,31 @@ class HealthAggregator(
         val counterAvail = sm?.getDefaultSensor(Sensor.TYPE_STEP_COUNTER) != null
 
         val activeSourceLabel = when {
-            stepsAvail && snap?.source == "health_connect" -> "Connected via Health Connect"
+            shConnected && permsOk -> "Connected via Samsung Health + Health Connect"
+            shConnected -> "Connected directly to Samsung Health"
+            stepsAvail && snap?.source?.startsWith("health_connect") == true -> "Connected via Health Connect"
             !hcAvailable && counterAvail -> "Using Device Sensors (offline mode)"
             !hcAvailable -> "No data source available"
-            !permsOk -> "Health Connect permission needed"
+            !permsOk -> "Health permission needed"
             counterAvail -> "Using Device Sensors (offline mode)"
             else -> "No data source available"
         }
 
         val message = when {
-            !hcAvailable -> "Health Connect isn't available on this device. Using device sensors where possible."
-            !permsOk -> "Health Connect permission not granted yet. Tap Connect to grant access."
-            !stepsAvail && samsungInstalled ->
-                "Health Connect connected but no step records found. Galaxy device detected — open Samsung Health → Settings → Health Connect → App permissions and allow Steps, Sleep, and Heart rate."
+            shBundled && samsungInstalled && shStatus.needsDeveloperMode ->
+                shStatus.lastError ?: "Enable Developer Mode in Samsung Health (Settings → About Samsung Health → tap version 10×) to pull Energy Score & Sleep Score directly."
+            shBundled && samsungInstalled && !shConnected ->
+                "Tap Connect Samsung Health to pull your real Energy Score, Sleep Score, and Galaxy Watch/Ring vitals directly from Samsung Health."
+            !hcAvailable && !shConnected -> "Health Connect isn't available on this device. Using device sensors where possible."
+            !permsOk && !shConnected -> "Health permission not granted yet. Tap Connect to grant access."
+            !stepsAvail && samsungInstalled && !shConnected ->
+                "Health Connect connected but no step records found. Open Samsung Health → Settings → Health Connect → App permissions and allow Steps, Sleep, and Heart rate."
             !stepsAvail && fitInstalled ->
-                "Health Connect connected but no step records found. Google Fit is installed as a fallback — open Health Connect → App permissions and enable Google Fit."
-            !stepsAvail ->
+                "Health Connect connected but no step records found. Open Health Connect → App permissions and enable Google Fit."
+            !stepsAvail && !shConnected ->
                 "Permission granted, but no apps are currently sharing data with Health Connect. Open Health Connect → App permissions and enable Samsung Health or Google Fit."
-            !sleepAvail ->
-                "Steps are syncing, but no sleep records were found yet. Enable sleep tracking in Samsung Health (or your wearable app) and allow it under Health Connect → App permissions."
+            !sleepAvail && !shConnected ->
+                "Steps are syncing, but no sleep records were found yet. Enable sleep tracking in Samsung Health and allow it under Health Connect → App permissions."
             else -> null
         }
 
@@ -221,6 +271,9 @@ class HealthAggregator(
             sleepRecordsAvailable = sleepAvail,
             heartRateRecordsAvailable = hrAvail,
             samsungHealthInstalled = samsungInstalled,
+            samsungHealthSdkBundled = shBundled,
+            samsungHealthConnected = shConnected,
+            samsungHealthNeedsDevMode = shStatus.needsDeveloperMode,
             googleFitInstalled = fitInstalled,
             deviceSensorAvailable = counterAvail,
             activeSourceLabel = activeSourceLabel,

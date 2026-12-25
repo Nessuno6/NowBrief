@@ -29,7 +29,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
@@ -187,9 +186,8 @@ private fun OneUiSettingsScreen(
                 OneUiListRow(
                     title = "Content to include",
                     value = "${enabledCategories.size} of ${BriefCategory.entries.size} categories enabled",
-                    summary = "Choose Health, Weather, Travel, Events, Messages, Gallery stories, News, YouTube, Nano Banana & Custom cards",
+                    summary = "Choose Health, Weather, Travel, Events, Routines, Messages, Gallery stories, News, YouTube, Nano Banana & Custom cards",
                     leadingIcon = painterResource(R.drawable.oui_ic_quick_settings),
-                    leadingCircleColor = Color(0xFF3D7CFF),
                     showDivider = false,
                     onClick = { showContentToInclude = true },
                 )
@@ -209,7 +207,6 @@ private fun OneUiSettingsScreen(
                     value = aiValue,
                     summary = "100% on-device NPU inference with zero cloud API keys",
                     leadingIcon = painterResource(R.drawable.oui_tw_ic_ai_assistant),
-                    leadingCircleColor = Color(0xFF3E6BFF),
                     onClick = {
                         if (aiCoreStatus.availability == AiCoreAvailability.DOWNLOADABLE) {
                             viewModel.downloadAiCoreModel()
@@ -229,7 +226,6 @@ private fun OneUiSettingsScreen(
                     value = siValue,
                     summary = "Supplies private calendar events, notifications, and local LLM fallback",
                     leadingIcon = painterResource(R.drawable.oui_ic_summarize_notification),
-                    leadingCircleColor = Color(0xFF6B5CE7),
                     onClick = {
                         when (siSnapshot.status) {
                             SiConnectionStatus.PERMISSION_REQUIRED ->
@@ -252,8 +248,7 @@ private fun OneUiSettingsScreen(
                     title = "BES paired device batteries",
                     value = besValue,
                     summary = "Reads battery & charging state of your other paired devices via BES",
-                    leadingIcon = painterResource(R.drawable.oui_ic_category_connected_devices),
-                    tintLeadingIcon = false,
+                    leadingIcon = painterResource(R.drawable.oui_list_ic_general_device),
                     showDivider = false,
                     trailing = {
                         OneUiSwitch(
@@ -292,23 +287,20 @@ private fun OneUiSettingsScreen(
                     title = "Now Bar integration",
                     summary = "Show live brief pill in Samsung Now Bar and status bar chip",
                     leadingIcon = painterResource(R.drawable.oui_ic_notifications_sound),
-                    leadingCircleColor = Color(0xFF387AFF),
                     trailing = { OneUiSwitch(checked = isLiveUpdate, onCheckedChange = viewModel::setLiveUpdateEnabled) },
                     onClick = { viewModel.setLiveUpdateEnabled(!isLiveUpdate) },
                 )
                 OneUiListRow(
                     title = "Show on lock screen",
                     summary = "Keep live NowBrief notification visible while locked",
-                    leadingIcon = painterResource(R.drawable.oui_ic_category_security_privacy),
-                    tintLeadingIcon = false,
+                    leadingIcon = painterResource(R.drawable.oui_quick_panel_icon_eye_comfort_shield),
                     trailing = { OneUiSwitch(checked = isShowLockscreen, onCheckedChange = viewModel::setShowOnLockscreenEnabled) },
                     onClick = { viewModel.setShowOnLockscreenEnabled(!isShowLockscreen) },
                 )
                 OneUiListRow(
                     title = "Auto-start on boot",
                     summary = "Restore live Now Bar service automatically after reboot",
-                    leadingIcon = painterResource(R.drawable.oui_ic_category_mode),
-                    tintLeadingIcon = false,
+                    leadingIcon = painterResource(R.drawable.oui_tw_ic_ab_power_mtrl),
                     trailing = { OneUiSwitch(checked = isAutoStart, onCheckedChange = viewModel::setAutoStartServiceEnabled) },
                     onClick = { viewModel.setAutoStartServiceEnabled(!isAutoStart) },
                 )
@@ -316,8 +308,7 @@ private fun OneUiSettingsScreen(
                     title = "Battery optimization",
                     value = if (isIgnoringBattery) "Unrestricted" else "Restricted · tap to fix",
                     summary = "Prevent Android from pausing background updates",
-                    leadingIcon = painterResource(R.drawable.oui_ic_category_battery_performance),
-                    tintLeadingIcon = false,
+                    leadingIcon = painterResource(R.drawable.oui_keyguard_battery_protection),
                     showDivider = false,
                     onClick = {
                         context.startActivity(
@@ -342,14 +333,12 @@ private fun OneUiSettingsScreen(
                     title = "Health data source",
                     value = healthLabel,
                     leadingIcon = painterResource(R.drawable.nb_ic_vitals),
-                    leadingCircleColor = Color(0xFF25B871),
                     onClick = { showHealthPicker = true },
                 )
                 OneUiListRow(
                     title = "Hide from Recents",
                     summary = "Exclude NowBrief from the recent apps switcher",
-                    leadingIcon = painterResource(R.drawable.oui_ic_category_display),
-                    tintLeadingIcon = false,
+                    leadingIcon = painterResource(R.drawable.oui_list_ic_mobile),
                     trailing = { OneUiSwitch(checked = isHideRecents, onCheckedChange = viewModel::setHideFromRecents) },
                     onClick = { viewModel.setHideFromRecents(!isHideRecents) },
                 )
@@ -357,7 +346,6 @@ private fun OneUiSettingsScreen(
                     title = "Stealth mode",
                     summary = "Hide launcher icon and open NowBrief via Quick Settings tile",
                     leadingIcon = painterResource(R.drawable.oui_ic_quick_settings),
-                    leadingCircleColor = Color(0xFF636368),
                     showDivider = false,
                     trailing = {
                         OneUiSwitch(
@@ -385,14 +373,12 @@ private fun OneUiSettingsScreen(
                     value = updateStatus ?: "v${BuildConfig.VERSION_NAME} · Auto-checks every 24h",
                     summary = "GitHub Releases (${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO})",
                     leadingIcon = painterResource(R.drawable.nb_ic_download),
-                    leadingCircleColor = Color(0xFF387AFF),
                     onClick = { viewModel.checkForUpdatesNow() },
                 )
                 OneUiListRow(
                     title = "Beta releases",
                     summary = if (isBetaMode) "Including pre-release builds" else "Stable releases only",
-                    leadingIcon = painterResource(R.drawable.oui_ic_category_connected_devices),
-                    tintLeadingIcon = false,
+                    leadingIcon = painterResource(R.drawable.oui_list_ic_general_device),
                     trailing = { OneUiSwitch(checked = isBetaMode, onCheckedChange = viewModel::setBetaModeEnabled) },
                     onClick = { viewModel.setBetaModeEnabled(!isBetaMode) },
                 )
@@ -401,7 +387,6 @@ private fun OneUiSettingsScreen(
                     value = "github.com/${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO}",
                     summary = "Apache License 2.0 · Forked from MukulBolt9/xz",
                     leadingIcon = painterResource(R.drawable.oui_ic_info),
-                    leadingCircleColor = Color(0xFF4D4D52),
                     showDivider = false,
                     onClick = { uriHandler.openUri(GitHubUpdater.repoReleasesUrl) },
                 )

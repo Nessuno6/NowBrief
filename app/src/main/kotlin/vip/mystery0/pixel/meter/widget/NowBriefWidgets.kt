@@ -110,32 +110,78 @@ object NowBriefWidgetCache {
         context: Context,
         state: BriefState,
         enabledCategories: Set<String> = BriefCategory.defaultEnabledKeys,
+        health: com.kakao.taxi.data.repository.HealthConnectRepository.HealthSnapshot? = null,
     ) {
         val relevant = BriefRelevanceEngine.selectRelevantCards(
             state = state,
-            health = null,
+            health = health,
             enabledCategories = enabledCategories,
             customCards = emptyList(),
         )
         val topInsight = relevant.firstOrNull {
-            it !is RelevantBriefCard.Weather && it !is RelevantBriefCard.SystemIntelligenceConnect
+            it !is RelevantBriefCard.Weather &&
+                it !is RelevantBriefCard.SystemIntelligenceConnect &&
+                it !is RelevantBriefCard.HealthSetup &&
+                it !is RelevantBriefCard.WellbeingSetup
         }
 
         val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
         val dayFmt = SimpleDateFormat("EEE HH:mm", Locale.getDefault())
+        val dayOnlyFmt = SimpleDateFormat("EEE", Locale.getDefault())
 
         val (badge, title, sub) = when (topInsight) {
             is RelevantBriefCard.Events -> {
                 val ev = topInsight.events.first()
-                val whenStr = if (ev.timestampMs > 0L) {
-                    (if (topInsight.isTomorrowPreview) dayFmt else timeFmt).format(Date(ev.timestampMs))
-                } else ""
+                val isAllDay = BriefRelevanceEngine.isAllDayTimestamp(ev)
+                val whenStr = when {
+                    ev.timestampMs <= 0L -> ""
+                    isAllDay && topInsight.isTomorrowPreview -> "${dayOnlyFmt.format(Date(ev.timestampMs))} · All day"
+                    isAllDay -> "All day"
+                    topInsight.isTomorrowPreview -> dayFmt.format(Date(ev.timestampMs))
+                    else -> timeFmt.format(Date(ev.timestampMs))
+                }
                 val badgeText = when {
                     topInsight.imminentMinutes != null -> "IN ${topInsight.imminentMinutes}M"
                     topInsight.isTomorrowPreview -> "TOMORROW"
                     else -> "UP NEXT"
                 }
                 Triple(badgeText, ev.title, whenStr.ifBlank { topInsight.leadSentence })
+            }
+            is RelevantBriefCard.NextAlarm -> {
+                if (topInsight.isSet && topInsight.triggerTimeMs > 0L) {
+                    Triple("ALARM", "Next alarm · ${timeFmt.format(Date(topInsight.triggerTimeMs))}", topInsight.leadSentence)
+                } else {
+                    Triple("ALARM", "No alarm set", "Tap to open Clock")
+                }
+            }
+            is RelevantBriefCard.Sleep -> {
+                val h = topInsight.breakdown.actualMinutes / 60
+                val m = topInsight.breakdown.actualMinutes % 60
+                val score = topInsight.breakdown.officialSleepScore
+                val titleStr = if (score != null) "Sleep score · $score" else "${h}h ${m}m sleep"
+                val subStr = if (score != null) "${h}h ${m}m · ${topInsight.breakdown.efficiency}% efficiency" else "${topInsight.breakdown.efficiency}% efficiency"
+                Triple("SLEEP", titleStr, subStr)
+            }
+            is RelevantBriefCard.Energy -> {
+                val eScore = topInsight.health.energyScore
+                val steps = topInsight.health.steps.takeIf { it > 0L }
+                val hr = topInsight.health.heartRate?.latestBpm
+                val t = when {
+                    eScore != null -> "Energy score · $eScore"
+                    steps != null -> "%,d steps".format(steps)
+                    else -> "Health & energy"
+                }
+                val s = buildList {
+                    if (eScore != null && steps != null) add("%,d steps".format(steps))
+                    hr?.let { add("$it bpm") }
+                }.joinToString(" · ").ifBlank { "Samsung Health" }
+                Triple("HEALTH", t, s)
+            }
+            is RelevantBriefCard.FocusAndTasks -> {
+                val goal = topInsight.focus?.goal?.ifBlank { null }
+                    ?: topInsight.tasks.firstOrNull { !it.done }?.title
+                    ?: "Daily focus"
+                Triple("FOCUS", goal, topInsight.leadSentence)
             }
             is RelevantBriefCard.DeviceBatteries -> {
                 val lowBes = topInsight.besDevices.minByOrNull { it.percent }

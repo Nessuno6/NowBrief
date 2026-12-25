@@ -7,6 +7,7 @@ enum class BriefCategory(val key: String, val label: String) {
     WEATHER("weather", "Weather"),
     TRAVEL("travel", "Travel"),
     EVENTS_TASKS("events_tasks", "Events and tasks"),
+    ROUTINES_ALARMS("routines_alarms", "Routines and alarms"),
     COMMUNICATION("communication", "Communication"),
     TEXT_MESSAGES("text_messages", "Text messages"),
     WEARABLE_BATTERY("wearable_battery", "Wearable battery alerts"),
@@ -138,6 +139,19 @@ data class HourlyWeatherSlot(
     val condition: String,
 )
 
+data class NextAlarmSnapshot(
+    val triggerTimeMs: Long = 0L,
+    val isSet: Boolean = false,
+    val label: String = "",
+)
+
+data class BriefTaskItem(
+    val id: String,
+    val title: String,
+    val done: Boolean = false,
+    val createdDate: String = "",
+)
+
 data class BriefExtendedTelemetry(
     val wellbeing: DigitalWellbeingSnapshot = DigitalWellbeingSnapshot(),
     val wearables: List<WearableBatteryItem> = emptyList(),
@@ -148,6 +162,8 @@ data class BriefExtendedTelemetry(
     val hasActiveAudioAccessory: Boolean = false,
     val hasBluetoothPermission: Boolean = false,
     val deviceManagement: DeviceManagementSnapshot = DeviceManagementSnapshot(),
+    val nextAlarm: NextAlarmSnapshot = NextAlarmSnapshot(),
+    val isDoNotDisturbActive: Boolean = false,
     val travelItems: List<SiContextItem> = emptyList(),
     val communicationItems: List<SiContextItem> = emptyList(),
     val textMessageItems: List<SiContextItem> = emptyList(),

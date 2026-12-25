@@ -72,25 +72,33 @@ class NetworkMonitorService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Never allow the speed meter to stay alive or resurrect in the Now Bar if the user disabled it.
+        if (!repository.isSpeedMeterEnabled.value) {
+            Log.i(TAG, "onStartCommand: speed meter is disabled — stopping immediately")
+            runCatching { notificationManager.cancel(NotificationHelper.NOTIFICATION_ID) }
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
         val initialNotif = notificationHelper.buildNotification(
             speed = NetSpeedData(0, 0),
-            isLiveUpdate = false,
-            isNotificationEnabled = true,
-            textUp = "▲ ",
-            textDown = "▼ ",
-            upFirst = true,
-            displayMode = 0,
-            textSize = 0.65f,
-            unitSize = 0.35f,
-            threshold = 0L,
-            lowTrafficMode = 1,
-            useCustomColor = false,
-            color = 0,
-            speedUnit = "0",
-            compactMode = false,
-            isBlank = false,
+            isLiveUpdate = repository.isLiveUpdateEnabled.value,
+            isNotificationEnabled = repository.isNotificationEnabled.value,
+            textUp = repository.notificationTextUp.value,
+            textDown = repository.notificationTextDown.value,
+            upFirst = repository.notificationOrderUpFirst.value,
+            displayMode = repository.notificationDisplayMode.value,
+            textSize = repository.notificationTextSize.value,
+            unitSize = repository.notificationUnitSize.value,
+            threshold = repository.notificationThreshold.value,
+            lowTrafficMode = repository.notificationLowTrafficMode.value,
+            useCustomColor = repository.notificationUseCustomColor.value,
+            color = repository.notificationColor.value,
+            speedUnit = repository.speedUnit.value,
+            compactMode = repository.isCompactSpeedTextEnabled.value,
+            isBlank = repository.isBlankNotificationEnabled.value,
             isTransparentIcon = repository.isNotificationTransparentIconEnabled.value,
-            forceLiveUpdateOnLockscreen = false
+            forceLiveUpdateOnLockscreen = repository.isShowOnLockscreenEnabled.value && keyguardManager.isKeyguardLocked
         )
 
         try {
@@ -114,7 +122,7 @@ class NetworkMonitorService : Service() {
         }
 
         startMonitoring()
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun startMonitoring() {

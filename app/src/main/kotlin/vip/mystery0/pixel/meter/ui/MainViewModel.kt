@@ -233,8 +233,10 @@ class MainViewModel(
 
         val intent = Intent(application, NetworkMonitorService::class.java)
         try {
+            repository.setSpeedMeterEnabled(true)
             application.startForegroundService(intent)
         } catch (e: Exception) {
+            repository.setSpeedMeterEnabled(false)
             Log.e(TAG, "startService: start foreground service error", e)
             _serviceStartError.value =
                 application.getString(
@@ -245,6 +247,7 @@ class MainViewModel(
     }
 
     fun stopService(clearError: Boolean = true) {
+        repository.setSpeedMeterEnabled(false)
         val intent = Intent(application, NetworkMonitorService::class.java)
         application.stopService(intent)
 

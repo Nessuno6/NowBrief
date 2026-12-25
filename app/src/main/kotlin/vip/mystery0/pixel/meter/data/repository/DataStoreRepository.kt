@@ -122,6 +122,15 @@ class DataStoreRepository(private val dataStore: DataStore<Preferences>) {
         val KEY_BES_BATTERY_CONSENT = booleanPreferencesKey("key_bes_battery_consent")
         val KEY_DISMISSED_CARDS_DATE = stringPreferencesKey("key_dismissed_cards_date")
         val KEY_DISMISSED_CARDS_KEYS = stringSetPreferencesKey("key_dismissed_cards_keys")
+
+        // Separate boot-restore state for NowBrief Now Bar vs Network Speed Meter
+        val KEY_NOW_BRIEF_NOWBAR_ENABLED = booleanPreferencesKey("key_now_brief_nowbar_enabled")
+        val KEY_SPEED_METER_ENABLED = booleanPreferencesKey("key_speed_meter_enabled")
+
+        // Personal quick tasks/reminders, focus check-off, and daily step goal
+        val KEY_BRIEF_TASKS = stringPreferencesKey("key_brief_tasks")
+        val KEY_DAILY_STEP_GOAL = intPreferencesKey("key_daily_step_goal")
+        val KEY_FOCUS_COMPLETED_DATE = stringPreferencesKey("key_focus_completed_date")
     }
 
     val isLiveUpdateEnabled: Flow<Boolean> = dataStore.data
@@ -908,6 +917,116 @@ class DataStoreRepository(private val dataStore: DataStore<Preferences>) {
                 )
             }
         }.getOrDefault(emptyList())
+    }
+
+    // ── Service persistence (separate NowBrief pill vs Speed Meter) ─────
+
+    val isNowBriefNowBarEnabled: Flow<Boolean> = dataStore.data.map { it[KEY_NOW_BRIEF_NOWBAR_ENABLED] ?: false }
+
+    suspend fun setNowBriefNowBarEnabled(enabled: Boolean) {
+        dataStore.edit { p -> p[KEY_NOW_BRIEF_NOWBAR_ENABLED] = enabled }
+    }
+
+    val isSpeedMeterEnabled: Flow<Boolean> = dataStore.data.map { it[KEY_SPEED_METER_ENABLED] ?: false }
+
+    suspend fun setSpeedMeterEnabled(enabled: Boolean) {
+        dataStore.edit { p -> p[KEY_SPEED_METER_ENABLED] = enabled }
+    }
+
+    // ── Daily step goal & focus completion ───────────────────────────────
+
+    val dailyStepGoal: Flow<Int> = dataStore.data.map { (it[KEY_DAILY_STEP_GOAL] ?: 8000).coerceIn(2000, 30000) }
+
+    suspend fun setDailyStepGoal(goal: Int) {
+        dataStore.edit { p -> p[KEY_DAILY_STEP_GOAL] = goal.coerceIn(2000, 30000) }
+    }
+
+    val isFocusCompletedToday: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[KEY_FOCUS_COMPLETED_DATE] == todayDateStr()
+    }
+
+    suspend fun setFocusCompletedToday(completed: Boolean) {
+        dataStore.edit { p ->
+            p[KEY_FOCUS_COMPLETED_DATE] = if (completed) todayDateStr() else ""
+        }
+    }
+
+    // ── Quick personal tasks / reminders ─────────────────────────────────
+
+    val briefTasks: Flow<List<com.kakao.taxi.data.model.BriefTaskItem>> = dataStore.data.map { prefs ->
+        val today = todayDateStr()
+        parseBriefTasks(prefs[KEY_BRIEF_TASKS].orEmpty())
+            // Keep all incomplete tasks + tasks completed today
+            .filter { !it.done || it.createdDate == today || it.createdDate.isBlank() }
+    }
+
+    suspend fun addBriefTask(title: String) {
+        val clean = title.trim()
+        if (clean.isBlank()) return
+        val today = todayDateStr()
+        dataStore.edit { p ->
+            val list = parseBriefTasks(p[KEY_BRIEF_TASKS].orEmpty()).toMutableList()
+            list.add(
+                0,
+                com.kakao.taxi.data.model.BriefTaskItem(
+                    id = "task-${System.currentTimeMillis()}",
+                    title = clean,
+                    done = false,
+                    createdDate = today,
+                )
+            )
+            p[KEY_BRIEF_TASKS] = serializeBriefTasks(list.take(20))
+        }
+    }
+
+    suspend fun toggleBriefTask(id: String) {
+        val today = todayDateStr()
+        dataStore.edit { p ->
+            val list = parseBriefTasks(p[KEY_BRIEF_TASKS].orEmpty()).map { item ->
+                if (item.id == id) item.copy(done = !item.done, createdDate = today) else item
+            }
+            p[KEY_BRIEF_TASKS] = serializeBriefTasks(list)
+        }
+    }
+
+    suspend fun deleteBriefTask(id: String) {
+        dataStore.edit { p ->
+            val list = parseBriefTasks(p[KEY_BRIEF_TASKS].orEmpty()).filterNot { it.id == id }
+            p[KEY_BRIEF_TASKS] = serializeBriefTasks(list)
+        }
+    }
+
+    private fun parseBriefTasks(raw: String): List<com.kakao.taxi.data.model.BriefTaskItem> {
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val title = o.optString("title", "").trim()
+                if (title.isBlank()) return@mapNotNull null
+                com.kakao.taxi.data.model.BriefTaskItem(
+                    id = o.optString("id", "t-$i"),
+                    title = title,
+                    done = o.optBoolean("done", false),
+                    createdDate = o.optString("date", ""),
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun serializeBriefTasks(tasks: List<com.kakao.taxi.data.model.BriefTaskItem>): String {
+        val arr = JSONArray()
+        tasks.forEach { t ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", t.id)
+                    put("title", t.title)
+                    put("done", t.done)
+                    put("date", t.createdDate)
+                }
+            )
+        }
+        return arr.toString()
     }
 
     private fun serializeCustomCards(cards: List<CustomBriefCard>): String {

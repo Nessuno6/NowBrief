@@ -3,7 +3,9 @@ package com.kakao.taxi.data.repository
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.ActivityManager
+import android.app.AlarmManager
 import android.app.AppOpsManager
+import android.app.NotificationManager
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.bluetooth.BluetoothClass
@@ -26,6 +28,7 @@ import com.kakao.taxi.data.model.BriefExtendedTelemetry
 import com.kakao.taxi.data.model.DailyScreenMinutes
 import com.kakao.taxi.data.model.DeviceManagementSnapshot
 import com.kakao.taxi.data.model.DigitalWellbeingSnapshot
+import com.kakao.taxi.data.model.NextAlarmSnapshot
 import com.kakao.taxi.data.model.SiConnectionStatus
 import com.kakao.taxi.data.model.SiContextItem
 import com.kakao.taxi.data.model.SystemIntelligenceSnapshot
@@ -64,6 +67,8 @@ class BriefTelemetryCollector(
         val besConsent = dataStore.getBesBatteryConsentGranted()
         val besSnapshot = besClient.fetchPairedBatteries(besConsent, triggerRefresh = triggerBesRefresh)
         val deviceMgmt = readDeviceManagement()
+        val nextAlarm = readNextAlarm()
+        val isDndActive = readDoNotDisturbActive()
 
         val notifs = siSnap.recentNotifications
         val calendar = siSnap.calendarEvents
@@ -137,6 +142,8 @@ class BriefTelemetryCollector(
             hasActiveAudioAccessory = btState.hasActiveAudioAccessory,
             hasBluetoothPermission = btState.permissionGranted,
             deviceManagement = deviceMgmt,
+            nextAlarm = nextAlarm,
+            isDoNotDisturbActive = isDndActive,
             travelItems = travelItems,
             communicationItems = communication,
             textMessageItems = textMessages,
@@ -394,6 +401,26 @@ class BriefTelemetryCollector(
             hasActiveAudioAccessory = activeBtAudio,
         )
     }
+
+    private fun readNextAlarm(): NextAlarmSnapshot = runCatching {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        val info = am?.nextAlarmClock
+        if (info != null && info.triggerTime > System.currentTimeMillis()) {
+            NextAlarmSnapshot(
+                triggerTimeMs = info.triggerTime,
+                isSet = true,
+            )
+        } else {
+            NextAlarmSnapshot(isSet = false)
+        }
+    }.getOrDefault(NextAlarmSnapshot(isSet = false))
+
+    private fun readDoNotDisturbActive(): Boolean = runCatching {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        val filter = nm?.currentInterruptionFilter ?: NotificationManager.INTERRUPTION_FILTER_ALL
+        filter != NotificationManager.INTERRUPTION_FILTER_ALL &&
+            filter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN
+    }.getOrDefault(false)
 
     private fun readDeviceManagement(): DeviceManagementSnapshot {
         val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager

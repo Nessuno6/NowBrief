@@ -109,6 +109,9 @@ class NetworkRepository(
     private val _isAutoStartServiceEnabled = MutableStateFlow(false)
     val isAutoStartServiceEnabled: StateFlow<Boolean> = _isAutoStartServiceEnabled.asStateFlow()
 
+    private val _isSpeedMeterEnabled = MutableStateFlow(false)
+    val isSpeedMeterEnabled: StateFlow<Boolean> = _isSpeedMeterEnabled.asStateFlow()
+
     private val _speedUnit = MutableStateFlow("0")
     val speedUnit: StateFlow<String> = _speedUnit.asStateFlow()
 
@@ -177,6 +180,8 @@ class NetworkRepository(
                     prefs[DataStoreRepository.KEY_OVERLAY_USE_DEFAULT_COLORS] ?: false
                 _isAutoStartServiceEnabled.value =
                     prefs[DataStoreRepository.KEY_AUTO_START_SERVICE] ?: false
+                _isSpeedMeterEnabled.value =
+                    prefs[DataStoreRepository.KEY_SPEED_METER_ENABLED] ?: false
                 _notificationThreshold.value =
                     prefs[DataStoreRepository.KEY_NOTIFICATION_THRESHOLD] ?: 0L
                 _notificationLowTrafficMode.value =
@@ -274,6 +279,21 @@ class NetworkRepository(
         scope.launch {
             dataStoreRepository.isAutoStartServiceEnabled.collect {
                 _isAutoStartServiceEnabled.value = it
+            }
+        }
+        scope.launch {
+            dataStoreRepository.isSpeedMeterEnabled.collect {
+                _isSpeedMeterEnabled.value = it
+            }
+        }
+        scope.launch {
+            dataStoreRepository.isDarkThemeEnabled.collect {
+                _isDarkThemeEnabled.value = it
+            }
+        }
+        scope.launch {
+            dataStoreRepository.isNeoThemeEnabled.collect {
+                _isNeoThemeEnabled.value = it
             }
         }
         scope.launch {
@@ -409,6 +429,11 @@ class NetworkRepository(
 
     fun setAutoStartServiceEnabled(enabled: Boolean) {
         scope.launch { dataStoreRepository.setAutoStartServiceEnabled(enabled) }
+    }
+
+    fun setSpeedMeterEnabled(enabled: Boolean) {
+        _isSpeedMeterEnabled.value = enabled
+        scope.launch { dataStoreRepository.setSpeedMeterEnabled(enabled) }
     }
 
     fun setNotificationThreshold(threshold: Long) {

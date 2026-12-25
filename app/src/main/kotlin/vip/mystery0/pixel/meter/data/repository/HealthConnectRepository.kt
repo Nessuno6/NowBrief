@@ -9,6 +9,7 @@ import android.os.BatteryManager
 import android.util.Log
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.permission.HealthPermission
+import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
 import androidx.health.connect.client.records.DistanceRecord
 import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.OxygenSaturationRecord
@@ -85,21 +86,35 @@ class HealthConnectRepository(private val context: Context) {
         HealthPermission.getReadPermission(StepsRecord::class),
         HealthPermission.getReadPermission(SleepSessionRecord::class),
         HealthPermission.getReadPermission(HeartRateRecord::class),
+        HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class),
         HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class),
         HealthPermission.getReadPermission(DistanceRecord::class),
         HealthPermission.getReadPermission(OxygenSaturationRecord::class),
     )
 
-    suspend fun hasPermissions(): Boolean = withContext(Dispatchers.IO) {
-        val c = freshClient() ?: return@withContext false
-        try { c.permissionController.getGrantedPermissions().containsAll(requiredPermissions) }
-        catch (e: Exception) { Log.w(TAG, "hasPermissions: ${e.message}"); false }
+    suspend fun getGrantedPermissions(): Set<String> = withContext(Dispatchers.IO) {
+        val c = freshClient() ?: return@withContext emptySet()
+        try { c.permissionController.getGrantedPermissions() }
+        catch (e: Exception) { Log.w(TAG, "getGrantedPermissions: ${e.message}"); emptySet() }
     }
+
+    /** True if ANY requested Health Connect read permission is granted (supports partial grants). */
+    suspend fun hasAnyPermissions(): Boolean {
+        val granted = getGrantedPermissions()
+        return requiredPermissions.any { it in granted }
+    }
+
+    suspend fun hasPermissions(): Boolean = hasAnyPermissions()
 
     // ── Live snapshot StateFlow ───────────────────────────────────────────────
 
     private val _liveSnapshot = MutableStateFlow<HealthSnapshot?>(null)
     val liveSnapshot: StateFlow<HealthSnapshot?> = _liveSnapshot.asStateFlow()
+
+    /** Publishes an aggregated snapshot (e.g., Health Connect + Device Sensor fallback) to observers. */
+    fun publishSnapshot(snapshot: HealthSnapshot) {
+        _liveSnapshot.value = snapshot
+    }
 
     // ── 2-ring fetch — retry once with fresh client on failure ────────────────
 
@@ -150,17 +165,18 @@ class HealthConnectRepository(private val context: Context) {
     )
 
     data class SleepStageBreakdown(
-        val totalMinutes:  Long,
-        val actualMinutes: Long,
-        val deepMinutes:   Long,
-        val remMinutes:    Long,
-        val lightMinutes:  Long,
-        val awakMinutes:   Long,
-        val efficiency:    Int,
-        val sessionStart:  Instant?,
-        val sessionEnd:    Instant?,
-        val hasStageData:  Boolean,
-        val segments:      List<SleepStageSegment> = emptyList(),
+        val totalMinutes:       Long,
+        val actualMinutes:      Long,
+        val deepMinutes:        Long,
+        val remMinutes:         Long,
+        val lightMinutes:       Long,
+        val awakMinutes:        Long,
+        val efficiency:         Int,
+        val sessionStart:       Instant?,
+        val sessionEnd:         Instant?,
+        val hasStageData:       Boolean,
+        val segments:           List<SleepStageSegment> = emptyList(),
+        val officialSleepScore: Int? = null,
     )
 
     enum class SleepDisplayMode { YESTERDAY_NIGHT, TODAY_NAP }
@@ -241,15 +257,65 @@ class HealthConnectRepository(private val context: Context) {
     // ── Sleep — main read ─────────────────────────────────────────────────────
 
     suspend fun readSleep(): SleepResult? = withContext(Dispatchers.IO) {
-        // Step 1: today nap window (separate query + own 2-ring)
-        val napRecords = hcFetchTimed { c ->
-            c.readRecords(ReadRecordsRequest(SleepSessionRecord::class,
-                TimeRangeFilter.between(today6am(), now()))).records
-        } ?: emptyList()
+        // Look back 36–48h so right after midnight (e.g. 00:44 AM) last night's sleep still shows!
+        val lookbackStart = LocalDate.now(zone).minusDays(2).atTime(12, 0).atZone(zone).toInstant()
+        val allRecords = hcFetchTimed { c ->
+            c.readRecords(
+                ReadRecordsRequest(
+                    SleepSessionRecord::class,
+                    TimeRangeFilter.between(lookbackStart, now()),
+                )
+            ).records
+        } ?: return@withContext null
 
-        val napBreakdowns = napRecords.map { breakdown(it) }
-            .filter { it.actualMinutes >= 30 }
+        if (allRecords.isEmpty()) return@withContext null
+
+        val yesterday6pm = LocalDate.now(zone).minusDays(1).atTime(18, 0).atZone(zone).toInstant()
+        val today9am = LocalDate.now(zone).atTime(9, 0).atZone(zone).toInstant()
+        val today10am = LocalDate.now(zone).atTime(10, 0).atZone(zone).toInstant()
+
+        // Daytime nap: started at/after 10:00 AM today (or >= 09:00 AM ending after noon) and lasted 20..240 min
+        val napBreakdowns = allRecords
+            .filter { r ->
+                val mins = Duration.between(r.startTime, r.endTime).toMinutes()
+                val isDaytimeStart = r.startTime >= today10am || (r.startTime >= today9am && r.endTime >= todayNoon())
+                isDaytimeStart && mins in 20L..240L
+            }
+            .map { breakdown(it) }
+            .filter { it.actualMinutes >= 20L }
             .sortedBy { it.sessionStart }
+
+        // Overnight sleep: started between yesterday 18:00 and today 09:59 (even if wake-up is after 06:00 AM!)
+        val nightRecords = allRecords.filter { r ->
+            r.startTime >= yesterday6pm && r.startTime < today10am
+        }.ifEmpty {
+            // Fallback: longest session outside daytime naps
+            val napStarts = napBreakdowns.mapNotNull { it.sessionStart }.toSet()
+            allRecords.filter { it.startTime !in napStarts }
+        }
+
+        val nightPrimary = if (nightRecords.isNotEmpty()) {
+            val sorted = nightRecords.sortedBy { it.startTime }
+            val allParts = sorted.map { breakdown(it) }
+            val merged = mergeAndPickBest(nightRecords)
+            val combined = combine(allParts, sorted.first().startTime, sorted.last().endTime)
+            when {
+                merged == null -> combined
+                combined == null -> merged
+                combined.actualMinutes >= merged.actualMinutes -> combined
+                else -> merged
+            }?.takeIf { it.actualMinutes >= 15L }
+        } else null
+
+        if (nightPrimary != null) {
+            Log.d(TAG, "sleep: YESTERDAY_NIGHT ${nightRecords.size} sessions actual=${nightPrimary.actualMinutes}min eff=${nightPrimary.efficiency}%")
+            return@withContext SleepResult(
+                primary = nightPrimary,
+                mode = SleepDisplayMode.YESTERDAY_NIGHT,
+                todayNaps = napBreakdowns,
+                napCount = napBreakdowns.size,
+            )
+        }
 
         if (napBreakdowns.isNotEmpty()) {
             val primary = combine(napBreakdowns, napBreakdowns.first().sessionStart, napBreakdowns.last().sessionEnd)
@@ -257,34 +323,7 @@ class HealthConnectRepository(private val context: Context) {
             return@withContext SleepResult(primary, SleepDisplayMode.TODAY_NAP, napBreakdowns, napBreakdowns.size)
         }
 
-        // Step 2: yesterday night window
-        val nightRecords = hcFetchTimed { c ->
-            c.readRecords(ReadRecordsRequest(SleepSessionRecord::class,
-                TimeRangeFilter.between(yesterdayNoon(), today6am()))).records
-        } ?: return@withContext null
-
-        if (nightRecords.isEmpty()) return@withContext null
-
-        val yesterday6pm = LocalDate.now(zone).minusDays(1).atTime(18, 0).atZone(zone).toInstant()
-        val candidates = nightRecords.filter { it.startTime >= yesterday6pm || it.startTime < today6am() }
-            .ifEmpty { nightRecords }
-
-        val sorted   = candidates.sortedBy { it.startTime }
-        val allParts = sorted.map { breakdown(it) }
-        val merged   = mergeAndPickBest(candidates)
-        val combined = combine(allParts, sorted.first().startTime, sorted.last().endTime)
-
-        val primary = when {
-            merged == null -> combined
-            combined == null -> merged
-            combined.actualMinutes >= merged.actualMinutes -> combined
-            else -> merged
-        }
-
-        Log.d(TAG, "sleep: YESTERDAY_NIGHT ${candidates.size} sessions actual=${primary?.actualMinutes}min eff=${primary?.efficiency}%")
-        if (primary == null || primary.actualMinutes < 15) return@withContext null
-
-        SleepResult(primary, SleepDisplayMode.YESTERDAY_NIGHT)
+        null
     }
 
     // ── Heart Rate ────────────────────────────────────────────────────────────
@@ -377,9 +416,11 @@ class HealthConnectRepository(private val context: Context) {
         val spO2:            Double?          = null,
         val heartRate:       HeartRateResult? = null,
         val sleep:           SleepResult?     = null,
+        val energyScore:     Int?             = null,
+        val sleepScore:      Int?             = null,
         val batteryLevel:    Int              = -1,
         val batteryCharging: Boolean          = false,
-        val source:          String           = "health_connect"
+        val source:          String           = "health_connect",
     )
 
     /**
@@ -395,29 +436,68 @@ class HealthConnectRepository(private val context: Context) {
         val charg = readBatteryCharging()
 
         val available = isAvailable
-        val permsOk   = if (available) hasPermissions() else false
-        Log.d(TAG, "snapshot START: HC=$available perms=$permsOk bat=$bat%")
+        val granted = if (available) getGrantedPermissions() else emptySet()
+        val anyPermOk = requiredPermissions.any { it in granted }
+        Log.d(TAG, "snapshot START: HC=$available granted=${granted.size}/${requiredPermissions.size} bat=$bat%")
 
-        if (!available || !permsOk) {
-            val snap = HealthSnapshot(batteryLevel = bat, batteryCharging = charg,
-                source = if (!available) "native_no_hc" else "native_no_perm")
+        if (!available || !anyPermOk) {
+            val snap = HealthSnapshot(
+                batteryLevel = bat,
+                batteryCharging = charg,
+                source = if (!available) "native_no_hc" else "native_no_perm",
+            )
             _liveSnapshot.value = snap
             Log.d(TAG, "snapshot DONE (native-only): $snap")
             return@withContext snap
         }
 
-        // All reads in parallel — fastest possible snapshot
+        val canSteps = HealthPermission.getReadPermission(StepsRecord::class) in granted
+        val canActiveCals = HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class) in granted
+        val canTotalCals = HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class) in granted
+        val canDist = HealthPermission.getReadPermission(DistanceRecord::class) in granted
+        val canSpo2 = HealthPermission.getReadPermission(OxygenSaturationRecord::class) in granted
+        val canHr = HealthPermission.getReadPermission(HeartRateRecord::class) in granted
+        val canSleep = HealthPermission.getReadPermission(SleepSessionRecord::class) in granted
+
+        // All granted reads fire in parallel — partial permissions are fully respected!
         val snap = coroutineScope {
-            val dSteps    = async { hcFetchTimed { c -> c.readRecords(ReadRecordsRequest(StepsRecord::class,
-                TimeRangeFilter.between(todayStart(), now()))).records.sumOf { it.count } } ?: -1L }
-            val dCals     = async { hcFetchTimed { c -> c.readRecords(ReadRecordsRequest(TotalCaloriesBurnedRecord::class,
-                TimeRangeFilter.between(todayStart(), now()))).records.sumOf { it.energy.inKilocalories } } ?: -1.0 }
-            val dDist     = async { hcFetchTimed { c -> c.readRecords(ReadRecordsRequest(DistanceRecord::class,
-                TimeRangeFilter.between(todayStart(), now()))).records.sumOf { it.distance.inKilometers } } ?: -1.0 }
-            val dSpo2     = async { hcFetchTimed { c -> c.readRecords(ReadRecordsRequest(OxygenSaturationRecord::class,
-                TimeRangeFilter.between(todayStart(), now()))).records.lastOrNull()?.percentage?.value } }
-            val dHr       = async { readHeartRateToday() }
-            val dSleep    = async { readSleep() }
+            val dSteps = async {
+                if (!canSteps) -1L
+                else hcFetchTimed { c ->
+                    val recs = c.readRecords(ReadRecordsRequest(StepsRecord::class, TimeRangeFilter.between(todayStart(), now()))).records
+                    if (recs.isEmpty()) -1L else recs.sumOf { it.count }
+                } ?: -1L
+            }
+            val dCals = async {
+                val active = if (canActiveCals) {
+                    hcFetchTimed { c ->
+                        val recs = c.readRecords(ReadRecordsRequest(ActiveCaloriesBurnedRecord::class, TimeRangeFilter.between(todayStart(), now()))).records
+                        if (recs.isEmpty()) -1.0 else recs.sumOf { it.energy.inKilocalories }
+                    } ?: -1.0
+                } else -1.0
+                if (active >= 0.0) active
+                else if (canTotalCals) {
+                    hcFetchTimed { c ->
+                        val recs = c.readRecords(ReadRecordsRequest(TotalCaloriesBurnedRecord::class, TimeRangeFilter.between(todayStart(), now()))).records
+                        if (recs.isEmpty()) -1.0 else recs.sumOf { it.energy.inKilocalories }
+                    } ?: -1.0
+                } else -1.0
+            }
+            val dDist = async {
+                if (!canDist) -1.0
+                else hcFetchTimed { c ->
+                    val recs = c.readRecords(ReadRecordsRequest(DistanceRecord::class, TimeRangeFilter.between(todayStart(), now()))).records
+                    if (recs.isEmpty()) -1.0 else recs.sumOf { it.distance.inKilometers }
+                } ?: -1.0
+            }
+            val dSpo2 = async {
+                if (!canSpo2) null
+                else hcFetchTimed { c ->
+                    c.readRecords(ReadRecordsRequest(OxygenSaturationRecord::class, TimeRangeFilter.between(todayStart(), now()))).records.lastOrNull()?.percentage?.value
+                }
+            }
+            val dHr = async { if (canHr) readHeartRateToday() else null }
+            val dSleep = async { if (canSleep) readSleep() else null }
 
             HealthSnapshot(
                 steps           = dSteps.await(),
@@ -428,7 +508,7 @@ class HealthConnectRepository(private val context: Context) {
                 sleep           = dSleep.await(),
                 batteryLevel    = bat,
                 batteryCharging = charg,
-                source          = "health_connect"
+                source          = "health_connect",
             )
         }
 

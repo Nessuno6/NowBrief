@@ -2,9 +2,12 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
+    id("kotlin-parcelize")
 }
 
 val packageName = "com.kakao.taxi"
+val samsungHealthAars = fileTree("libs") { include("samsung-health-data-api-*.aar") }
+val hasSamsungHealthSdk = !samsungHealthAars.isEmpty
 
 kotlin {
     compilerOptions {
@@ -24,11 +27,17 @@ android {
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
         // Overwritten by CI when building from a vX.Y tag
-        versionCode = 55
-        versionName = "3.12.0"
+        versionCode = 56
+        versionName = "3.13.0"
 
         buildConfigField("String", "GITHUB_OWNER", "\"Nessuno6\"")
         buildConfigField("String", "GITHUB_REPO", "\"NowBrief\"")
+        buildConfigField("boolean", "HAS_SAMSUNG_HEALTH_SDK", hasSamsungHealthSdk.toString())
+    }
+    sourceSets {
+        getByName("main") {
+            java.srcDir(if (hasSamsungHealthSdk) "src/samsungHealth/kotlin" else "src/noSamsungHealth/kotlin")
+        }
     }
     packaging {
         resources {
@@ -94,6 +103,12 @@ dependencies {
 
     // Health Connect — reads steps, sleep, HR from Samsung Health / Google Fit etc.
     implementation(libs.health.connect.client)
+
+    // Optional Samsung Health Data SDK (drop samsung-health-data-api-*.aar into app/libs/ for native Energy Score & Sleep Score)
+    if (hasSamsungHealthSdk) {
+        implementation(samsungHealthAars)
+        implementation("com.google.code.gson:gson:2.11.0")
+    }
 
     // Liquid Glass / Aurora visual system
     implementation(libs.kyant.backdrop)              // Compose: io.github.kyant0:backdrop

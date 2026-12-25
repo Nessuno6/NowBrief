@@ -16,10 +16,11 @@ import java.util.Calendar
 @Composable
 fun OneUiBriefAtmosphere(
     modifier: Modifier = Modifier,
+    hourOfDay: Int = Calendar.getInstance().get(Calendar.HOUR_OF_DAY),
     content: @Composable () -> Unit,
 ) {
     val c = OneUi.colors
-    val hour = remember { Calendar.getInstance().get(Calendar.HOUR_OF_DAY) }
+    val hour = hourOfDay
 
     val base = if (c.isDark) OneUiGray.G100 else Color(0xFFEEF1F7)
     val (topLeft, midRight, bottomCenter, bottomRight) = if (c.isDark) {
