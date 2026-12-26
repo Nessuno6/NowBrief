@@ -470,11 +470,11 @@ fun NowBriefRoot(
                 }
             }
         },
-        onToggleFocusCompleted = {
-            scope.launch { dataStoreRepo.setFocusCompletedToday(!focusCompletedToday) }
-        },
         onToggleTask = { id ->
             scope.launch { dataStoreRepo.toggleBriefTask(id) }
+        },
+        onDeleteTask = { id ->
+            scope.launch { dataStoreRepo.deleteBriefTask(id) }
         },
         onAddTaskClick = { showAddTaskDialog = true },
         onOpenArticle = { article ->
@@ -1133,8 +1133,7 @@ private fun estimatedTabletCardHeight(card: com.kakao.taxi.data.RelevantBriefCar
     is com.kakao.taxi.data.RelevantBriefCard.Sleep -> 220
     is com.kakao.taxi.data.RelevantBriefCard.Energy -> 240
     is com.kakao.taxi.data.RelevantBriefCard.NextAlarm -> 195
-    is com.kakao.taxi.data.RelevantBriefCard.FocusAndTasks -> 170 + card.tasks.size * 34
-    is com.kakao.taxi.data.RelevantBriefCard.DailyRecap -> 210
+    is com.kakao.taxi.data.RelevantBriefCard.FocusAndTasks -> 120 + card.tasks.size * 38
     is com.kakao.taxi.data.RelevantBriefCard.HealthSetup -> 185
     is com.kakao.taxi.data.RelevantBriefCard.YouTube -> 200
     is com.kakao.taxi.data.RelevantBriefCard.Music -> 165

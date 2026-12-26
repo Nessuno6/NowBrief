@@ -165,13 +165,8 @@ class BriefAudioPlayer(private val context: Context) {
                         }
                     }
                     is RelevantBriefCard.FocusAndTasks -> {
-                        val goal = card.focus?.goal.orEmpty()
                         val openTasks = card.tasks.count { !it.done }
-                        if (goal.isNotBlank()) parts.add("Today's focus: $goal.")
                         if (openTasks > 0) parts.add("You have $openTasks open reminder${if (openTasks == 1) "" else "s"}.")
-                    }
-                    is RelevantBriefCard.DailyRecap -> {
-                        if (card.daySummary.isNotBlank()) parts.add(card.daySummary)
                     }
                     is RelevantBriefCard.News -> {
                         val topHeadlines = state.news.filter { it.category != "System" }.take(2).joinToString(". ") { it.title }

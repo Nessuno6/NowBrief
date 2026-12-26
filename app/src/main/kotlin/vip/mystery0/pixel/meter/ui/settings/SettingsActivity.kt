@@ -27,6 +27,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,23 +48,31 @@ import com.kakao.taxi.data.model.BesConnectionStatus
 import com.kakao.taxi.data.model.BriefCategory
 import com.kakao.taxi.data.model.NewsInterestsConfig
 import com.kakao.taxi.data.model.SiConnectionStatus
-import com.kakao.taxi.ui.CustomCardsManagerDialog
-import com.kakao.taxi.ui.contentToIncludeList
-import com.kakao.taxi.ui.newsInterestsContent
 import com.kakao.taxi.oneui.OneUi
 import com.kakao.taxi.oneui.OneUiAction
-import com.kakao.taxi.oneui.OneUiCapsuleButton
 import com.kakao.taxi.oneui.OneUiCardGroup
 import com.kakao.taxi.oneui.OneUiHeroScaffold
 import com.kakao.taxi.oneui.OneUiListRow
-import com.kakao.taxi.oneui.OneUiSectionLabel
 import com.kakao.taxi.oneui.OneUiShapes
 import com.kakao.taxi.oneui.OneUiSwitch
 import com.kakao.taxi.oneui.OneUiTextButton
 import com.kakao.taxi.oneui.OneUiTheme
 import com.kakao.taxi.si.SystemIntelligenceClient
+import com.kakao.taxi.ui.CustomCardsManagerDialog
+import com.kakao.taxi.ui.contentToIncludeList
+import com.kakao.taxi.ui.newsInterestsContent
 import com.kakao.taxi.updater.GitHubUpdater
 import com.kakao.taxi.util.StealthHelper
+
+private enum class SettingsSubMenu(val title: String) {
+    ROOT("Settings"),
+    CONTENT_TO_INCLUDE("Content to include"),
+    NEWS_INTERESTS("News interests"),
+    AI_AND_CONNECTIONS("AI & connections"),
+    NOW_BAR("Now Bar & notifications"),
+    HEALTH_AND_PRIVACY("Health & privacy"),
+    ABOUT_AND_UPDATES("About & updates"),
+}
 
 class SettingsActivity : ComponentActivity() {
     private val viewModel by viewModels<SettingsViewModel>()
@@ -108,6 +117,7 @@ private fun OneUiSettingsScreen(
 
     val aiCoreStatus by viewModel.aiCoreStatus.collectAsState()
     val siSnapshot by viewModel.siSnapshot.collectAsState()
+    val siMediaStatus by viewModel.siMediaStatus.collectAsState()
     val besSnapshot by viewModel.besSnapshot.collectAsState()
     val isBesConsentGranted by viewModel.isBesConsentGranted.collectAsState(initial = false)
     val updateStatus by viewModel.manualUpdateStatus.collectAsState()
@@ -122,20 +132,24 @@ private fun OneUiSettingsScreen(
     val enabledCategories by viewModel.enabledBriefCategories.collectAsState(initial = BriefCategory.defaultEnabledKeys)
     val customCards by viewModel.customBriefCards.collectAsState(initial = emptyList())
     val newsInterests by viewModel.newsInterests.collectAsState(initial = NewsInterestsConfig())
-    val siMediaStatus by viewModel.siMediaStatus.collectAsState()
 
+    var subMenu by rememberSaveable { mutableStateOf(SettingsSubMenu.ROOT) }
     var showHealthPicker by remember { mutableStateOf(false) }
-    var showContentToInclude by remember { mutableStateOf(false) }
-    var showNewsInterests by remember { mutableStateOf(false) }
     var showCustomCardsDialog by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = showContentToInclude || showNewsInterests) {
-        if (showNewsInterests) {
-            showNewsInterests = false
+    fun navigateUp() {
+        if (subMenu == SettingsSubMenu.NEWS_INTERESTS) {
             viewModel.refreshNewsOnly()
-        } else {
-            showContentToInclude = false
         }
+        if (subMenu != SettingsSubMenu.ROOT) {
+            subMenu = SettingsSubMenu.ROOT
+        } else {
+            onBack()
+        }
+    }
+
+    BackHandler(enabled = subMenu != SettingsSubMenu.ROOT) {
+        navigateUp()
     }
 
     val siPermissionLauncher = rememberLauncherForActivityResult(
@@ -150,304 +164,349 @@ private fun OneUiSettingsScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshOverlaySettings()
+                viewModel.refreshIntelligence()
             }
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
 
-    if (showNewsInterests) {
-        OneUiHeroScaffold(
-            title = "News interests",
-            subtitle = newsInterests.summaryLabel(),
-            actions = emptyList(),
-            upIcon = painterResource(R.drawable.nb_ic_chevron_up),
-            backAction = OneUiAction(painterResource(R.drawable.nb_ic_back), "Back") {
-                showNewsInterests = false
-                viewModel.refreshNewsOnly()
-            },
-            maxContentWidth = 680.dp,
-        ) {
-            newsInterestsContent(
-                config = newsInterests,
-                onToggleTopic = { viewModel.toggleNewsInterestTopic(it.key) },
-                onAddCustomTopic = viewModel::addCustomNewsTopic,
-                onRemoveCustomTopic = viewModel::removeCustomNewsTopic,
-                onResetDefaults = viewModel::resetNewsInterestsToDefault,
-                onApplyAndRefresh = {
-                    showNewsInterests = false
-                    viewModel.refreshNewsOnly()
-                },
-            )
-        }
-        return
+    val aiShort = when (aiCoreStatus.availability) {
+        AiCoreAvailability.READY -> "Gemini Nano"
+        else -> aiCoreStatus.label
+    }
+    val siShort = when (siSnapshot.status) {
+        SiConnectionStatus.CONNECTED -> "SI connected"
+        SiConnectionStatus.PERMISSION_REQUIRED -> "SI permission needed"
+        SiConnectionStatus.LOCKED_IN_SI -> "SI locked"
+        SiConnectionStatus.NOT_INSTALLED -> "SI not installed"
+    }
+    val besShort = when (besSnapshot.status) {
+        BesConnectionStatus.CONNECTED -> "${besSnapshot.devices.size} BES paired"
+        else -> "BES"
+    }
+    val healthLabel = when (healthSourceMode) {
+        "health_connect" -> "Health Connect only"
+        "device_sensors" -> "Device sensors only"
+        else -> "Automatic"
     }
 
-    if (showContentToInclude) {
-        OneUiHeroScaffold(
-            title = "Content to include",
-            subtitle = "${enabledCategories.size} of ${BriefCategory.entries.size} enabled",
-            actions = emptyList(),
-            upIcon = painterResource(R.drawable.nb_ic_chevron_up),
-            backAction = OneUiAction(painterResource(R.drawable.nb_ic_back), "Back") { showContentToInclude = false },
-            maxContentWidth = 680.dp,
-        ) {
-            contentToIncludeList(
-                enabledKeys = enabledCategories,
-                customCards = customCards,
-                onToggleCategory = { cat, on -> viewModel.setBriefCategoryEnabled(cat.key, on) },
-                onOpenCustomCards = { showCustomCardsDialog = true },
-            )
-        }
-        if (showCustomCardsDialog) {
-            CustomCardsManagerDialog(
-                cards = customCards,
-                onAddCard = viewModel::addCustomBriefCard,
-                onDeleteCard = viewModel::deleteCustomBriefCard,
-                onDismiss = { showCustomCardsDialog = false },
-            )
-        }
-        return
+    val subtitle = when (subMenu) {
+        SettingsSubMenu.ROOT -> "NowBrief ${BuildConfig.VERSION_NAME}"
+        SettingsSubMenu.CONTENT_TO_INCLUDE -> "${enabledCategories.size} of ${BriefCategory.entries.size} enabled"
+        SettingsSubMenu.NEWS_INTERESTS -> newsInterests.summaryLabel()
+        SettingsSubMenu.AI_AND_CONNECTIONS -> "$aiShort · $siShort"
+        SettingsSubMenu.NOW_BAR -> if (isLiveUpdate) "Now Bar active" else "Now Bar off"
+        SettingsSubMenu.HEALTH_AND_PRIVACY -> "$healthLabel · ${if (isStealth) "Stealth on" else "Standard"}"
+        SettingsSubMenu.ABOUT_AND_UPDATES -> "Version ${BuildConfig.VERSION_NAME}"
     }
 
     OneUiHeroScaffold(
-        title = "Settings",
-        subtitle = "NowBrief ${BuildConfig.VERSION_NAME}",
+        title = subMenu.title,
+        subtitle = subtitle,
         actions = emptyList(),
         upIcon = painterResource(R.drawable.nb_ic_chevron_up),
-        backAction = OneUiAction(painterResource(R.drawable.nb_ic_back), "Back", onBack),
+        backAction = OneUiAction(painterResource(R.drawable.nb_ic_back), "Back") { navigateUp() },
+        compactHeader = subMenu != SettingsSubMenu.ROOT,
         maxContentWidth = 680.dp,
     ) {
-        item(key = "sec-content") {
-            OneUiSectionLabel("Now brief content")
-            OneUiCardGroup {
-                OneUiListRow(
-                    title = "Content to include",
-                    value = "${enabledCategories.size} of ${BriefCategory.entries.size} categories enabled",
-                    summary = "Choose Health, Weather, Travel, Events, Routines, Messages, Gallery stories, News, YouTube, Nano Banana & Custom cards",
-                    leadingIcon = painterResource(R.drawable.oui_ic_quick_settings),
-                    onClick = { showContentToInclude = true },
-                )
-                OneUiListRow(
-                    title = "News interests",
-                    value = newsInterests.summaryLabel(),
-                    summary = "Follow built-in news topics and custom keywords in Headlines & Now brief",
-                    leadingIcon = painterResource(R.drawable.oui_ic_news),
-                    onClick = { showNewsInterests = true },
-                )
-                OneUiListRow(
-                    title = "YouTube & Spotify",
-                    value = siMediaStatus.summary,
-                    summary = "Managed centrally in System Intelligence → Connected accounts",
-                    leadingIcon = painterResource(R.drawable.oui_ic_audio_media_note),
-                    showDivider = false,
-                    onClick = {
-                        if (!viewModel.openConnectedAccountsInSi()) {
-                            Toast.makeText(context, "Install System Intelligence to connect accounts", Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                )
-            }
-        }
-        item(key = "sec-ai") {
-            OneUiSectionLabel("On-device AI & System Intelligence")
-            OneUiCardGroup {
-                val aiValue = when (aiCoreStatus.availability) {
-                    AiCoreAvailability.READY -> "Gemini Nano · Ready"
-                    AiCoreAvailability.DOWNLOADABLE -> "Tap to download Gemini Nano"
-                    AiCoreAvailability.DOWNLOADING -> aiCoreStatus.label
-                    else -> aiCoreStatus.label
-                }
-                OneUiListRow(
-                    title = "Android AICore",
-                    value = aiValue,
-                    summary = "100% on-device NPU inference with zero cloud API keys",
-                    leadingIcon = painterResource(R.drawable.oui_tw_ic_ai_assistant),
-                    onClick = {
-                        if (aiCoreStatus.availability == AiCoreAvailability.DOWNLOADABLE) {
-                            viewModel.downloadAiCoreModel()
-                        } else {
-                            viewModel.refreshIntelligence()
-                        }
-                    },
-                )
-                val siValue = when (siSnapshot.status) {
-                    SiConnectionStatus.CONNECTED -> "Connected · ${siSnapshot.stats?.totalItems ?: 0} indexed"
-                    SiConnectionStatus.PERMISSION_REQUIRED -> "Tap to grant permission"
-                    SiConnectionStatus.LOCKED_IN_SI -> "Approve in System Intelligence"
-                    SiConnectionStatus.NOT_INSTALLED -> "Not installed"
-                }
-                OneUiListRow(
-                    title = "System Intelligence",
-                    value = siValue,
-                    summary = "Supplies private calendar events, notifications, and local LLM fallback",
-                    leadingIcon = painterResource(R.drawable.oui_ic_summarize_notification),
-                    onClick = {
-                        when (siSnapshot.status) {
-                            SiConnectionStatus.PERMISSION_REQUIRED ->
-                                siPermissionLauncher.launch(SystemIntelligenceClient.PERMISSION_ACCESS_INDEXED_FILES)
-                            SiConnectionStatus.LOCKED_IN_SI, SiConnectionStatus.CONNECTED ->
-                                viewModel.openSystemIntelligenceApp()
-                            SiConnectionStatus.NOT_INSTALLED ->
-                                viewModel.refreshIntelligence()
-                        }
-                    },
-                )
-                val besValue = when (besSnapshot.status) {
-                    BesConnectionStatus.CONNECTED -> "Connected · ${besSnapshot.devices.size} paired device(s)"
-                    BesConnectionStatus.PERMISSION_REQUIRED -> "Tap to grant BES battery access"
-                    BesConnectionStatus.SETUP_REQUIRED_IN_BES -> "Pair devices in Better Ecosystem Services"
-                    BesConnectionStatus.PAUSED -> "Paused in BES"
-                    BesConnectionStatus.NOT_INSTALLED -> "Better Ecosystem Services not installed"
-                }
-                OneUiListRow(
-                    title = "BES paired device batteries",
-                    value = besValue,
-                    summary = "Reads battery & charging state of your other paired devices via BES",
-                    leadingIcon = painterResource(R.drawable.oui_list_ic_general_device),
-                    showDivider = false,
-                    trailing = {
-                        OneUiSwitch(
-                            checked = isBesConsentGranted,
-                            onCheckedChange = { enable ->
-                                if (enable && viewModel.requiresBesRuntimePermission()) {
-                                    besPermissionLauncher.launch(BesBatteryClient.PERMISSION_BES_DEVICES)
-                                } else {
-                                    viewModel.setBesBatteryConsent(enable)
+        when (subMenu) {
+            SettingsSubMenu.ROOT -> {
+                item(key = "root-content") {
+                    OneUiCardGroup(Modifier.padding(bottom = 14.dp)) {
+                        OneUiListRow(
+                            title = "Content to include",
+                            summary = "${enabledCategories.size} of ${BriefCategory.entries.size} categories enabled",
+                            leadingIcon = painterResource(R.drawable.oui_ic_quick_settings),
+                            onClick = { subMenu = SettingsSubMenu.CONTENT_TO_INCLUDE },
+                        )
+                        OneUiListRow(
+                            title = "News interests",
+                            summary = newsInterests.summaryLabel(),
+                            leadingIcon = painterResource(R.drawable.oui_ic_news),
+                            onClick = { subMenu = SettingsSubMenu.NEWS_INTERESTS },
+                        )
+                        OneUiListRow(
+                            title = "YouTube & Spotify",
+                            summary = siMediaStatus.summary,
+                            leadingIcon = painterResource(R.drawable.oui_ic_audio_media_note),
+                            showDivider = false,
+                            onClick = {
+                                if (!viewModel.openConnectedAccountsInSi()) {
+                                    Toast.makeText(context, "Install System Intelligence to connect accounts", Toast.LENGTH_SHORT).show()
                                 }
                             },
                         )
-                    },
-                    onClick = {
-                        when (besSnapshot.status) {
-                            BesConnectionStatus.PERMISSION_REQUIRED -> {
-                                if (viewModel.requiresBesRuntimePermission()) {
-                                    besPermissionLauncher.launch(BesBatteryClient.PERMISSION_BES_DEVICES)
-                                } else {
-                                    viewModel.setBesBatteryConsent(true)
-                                }
-                            }
-                            BesConnectionStatus.SETUP_REQUIRED_IN_BES, BesConnectionStatus.PAUSED, BesConnectionStatus.CONNECTED ->
-                                viewModel.openBesApp()
-                            BesConnectionStatus.NOT_INSTALLED -> viewModel.refreshIntelligence()
-                        }
-                    },
-                )
-            }
-        }
-
-        item(key = "sec-nowbar") {
-            OneUiSectionLabel("Now Bar & live notifications")
-            OneUiCardGroup {
-                OneUiListRow(
-                    title = "Now Bar integration",
-                    summary = "Show live brief pill in Samsung Now Bar and status bar chip",
-                    leadingIcon = painterResource(R.drawable.oui_ic_notifications_sound),
-                    trailing = { OneUiSwitch(checked = isLiveUpdate, onCheckedChange = viewModel::setLiveUpdateEnabled) },
-                    onClick = { viewModel.setLiveUpdateEnabled(!isLiveUpdate) },
-                )
-                OneUiListRow(
-                    title = "Show on lock screen",
-                    summary = "Keep live NowBrief notification visible while locked",
-                    leadingIcon = painterResource(R.drawable.oui_quick_panel_icon_eye_comfort_shield),
-                    trailing = { OneUiSwitch(checked = isShowLockscreen, onCheckedChange = viewModel::setShowOnLockscreenEnabled) },
-                    onClick = { viewModel.setShowOnLockscreenEnabled(!isShowLockscreen) },
-                )
-                OneUiListRow(
-                    title = "Auto-start on boot",
-                    summary = "Restore live Now Bar service automatically after reboot",
-                    leadingIcon = painterResource(R.drawable.oui_tw_ic_ab_power_mtrl),
-                    trailing = { OneUiSwitch(checked = isAutoStart, onCheckedChange = viewModel::setAutoStartServiceEnabled) },
-                    onClick = { viewModel.setAutoStartServiceEnabled(!isAutoStart) },
-                )
-                OneUiListRow(
-                    title = "Battery optimization",
-                    value = if (isIgnoringBattery) "Unrestricted" else "Restricted · tap to fix",
-                    summary = "Prevent Android from pausing background updates",
-                    leadingIcon = painterResource(R.drawable.oui_keyguard_battery_protection),
-                    showDivider = false,
-                    onClick = {
-                        context.startActivity(
-                            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                                data = "package:${context.packageName}".toUri()
-                            }
-                        )
-                    },
-                )
-            }
-        }
-
-        item(key = "sec-health-privacy") {
-            OneUiSectionLabel("Vitals & privacy")
-            OneUiCardGroup {
-                val healthLabel = when (healthSourceMode) {
-                    "health_connect" -> "Health Connect only"
-                    "device_sensors" -> "Device sensors only"
-                    else -> "Automatic (Health Connect + sensors)"
+                    }
                 }
-                OneUiListRow(
-                    title = "Health data source",
-                    value = healthLabel,
-                    leadingIcon = painterResource(R.drawable.nb_ic_vitals),
-                    onClick = { showHealthPicker = true },
+                item(key = "root-system") {
+                    OneUiCardGroup {
+                        OneUiListRow(
+                            title = "AI & connections",
+                            summary = "$aiShort · $siShort · $besShort",
+                            leadingIcon = painterResource(R.drawable.oui_tw_ic_ai_assistant),
+                            onClick = { subMenu = SettingsSubMenu.AI_AND_CONNECTIONS },
+                        )
+                        OneUiListRow(
+                            title = "Now Bar & notifications",
+                            summary = buildString {
+                                append(if (isLiveUpdate) "Now Bar on" else "Now Bar off")
+                                append(" · ")
+                                append(if (isShowLockscreen) "Lock screen on" else "Lock screen off")
+                            },
+                            leadingIcon = painterResource(R.drawable.oui_ic_notifications_sound),
+                            onClick = { subMenu = SettingsSubMenu.NOW_BAR },
+                        )
+                        OneUiListRow(
+                            title = "Health & privacy",
+                            summary = "$healthLabel · ${if (isStealth) "Stealth on" else "Standard"}",
+                            leadingIcon = painterResource(R.drawable.nb_ic_vitals),
+                            onClick = { subMenu = SettingsSubMenu.HEALTH_AND_PRIVACY },
+                        )
+                        OneUiListRow(
+                            title = "About & updates",
+                            summary = updateStatus ?: "Version ${BuildConfig.VERSION_NAME} · ${if (isBetaMode) "Beta" else "Stable"}",
+                            leadingIcon = painterResource(R.drawable.nb_ic_download),
+                            showDivider = false,
+                            onClick = { subMenu = SettingsSubMenu.ABOUT_AND_UPDATES },
+                        )
+                    }
+                }
+            }
+
+            SettingsSubMenu.CONTENT_TO_INCLUDE -> {
+                contentToIncludeList(
+                    enabledKeys = enabledCategories,
+                    customCards = customCards,
+                    onToggleCategory = { cat, on -> viewModel.setBriefCategoryEnabled(cat.key, on) },
+                    onOpenCustomCards = { showCustomCardsDialog = true },
                 )
-                OneUiListRow(
-                    title = "Hide from Recents",
-                    summary = "Exclude NowBrief from the recent apps switcher",
-                    leadingIcon = painterResource(R.drawable.oui_list_ic_mobile),
-                    trailing = { OneUiSwitch(checked = isHideRecents, onCheckedChange = viewModel::setHideFromRecents) },
-                    onClick = { viewModel.setHideFromRecents(!isHideRecents) },
+            }
+
+            SettingsSubMenu.NEWS_INTERESTS -> {
+                newsInterestsContent(
+                    config = newsInterests,
+                    onToggleTopic = { viewModel.toggleNewsInterestTopic(it.key) },
+                    onAddCustomTopic = viewModel::addCustomNewsTopic,
+                    onRemoveCustomTopic = viewModel::removeCustomNewsTopic,
+                    onResetDefaults = viewModel::resetNewsInterestsToDefault,
+                    onApplyAndRefresh = { navigateUp() },
                 )
-                OneUiListRow(
-                    title = "Stealth mode",
-                    summary = "Hide launcher icon and open NowBrief via Quick Settings tile",
-                    leadingIcon = painterResource(R.drawable.oui_ic_quick_settings),
-                    showDivider = false,
-                    trailing = {
-                        OneUiSwitch(
-                            checked = isStealth,
-                            onCheckedChange = { enabled ->
-                                viewModel.setStealthModeEnabled(enabled)
-                                StealthHelper.setIconHidden(context, enabled)
+            }
+
+            SettingsSubMenu.AI_AND_CONNECTIONS -> {
+                item(key = "sub-ai") {
+                    OneUiCardGroup {
+                        val aiValue = when (aiCoreStatus.availability) {
+                            AiCoreAvailability.READY -> "Gemini Nano · Ready"
+                            AiCoreAvailability.DOWNLOADABLE -> "Tap to download Gemini Nano"
+                            AiCoreAvailability.DOWNLOADING -> aiCoreStatus.label
+                            else -> aiCoreStatus.label
+                        }
+                        OneUiListRow(
+                            title = "Android AICore",
+                            value = aiValue,
+                            summary = "100% on-device NPU inference with zero cloud API keys",
+                            leadingIcon = painterResource(R.drawable.oui_tw_ic_ai_assistant),
+                            onClick = {
+                                if (aiCoreStatus.availability == AiCoreAvailability.DOWNLOADABLE) {
+                                    viewModel.downloadAiCoreModel()
+                                } else {
+                                    viewModel.refreshIntelligence()
+                                }
                             },
                         )
-                    },
-                    onClick = {
-                        val next = !isStealth
-                        viewModel.setStealthModeEnabled(next)
-                        StealthHelper.setIconHidden(context, next)
-                    },
-                )
+                        val siValue = when (siSnapshot.status) {
+                            SiConnectionStatus.CONNECTED -> "Connected · ${siSnapshot.stats?.totalItems ?: 0} indexed"
+                            SiConnectionStatus.PERMISSION_REQUIRED -> "Tap to grant permission"
+                            SiConnectionStatus.LOCKED_IN_SI -> "Approve in System Intelligence"
+                            SiConnectionStatus.NOT_INSTALLED -> "Not installed"
+                        }
+                        OneUiListRow(
+                            title = "System Intelligence",
+                            value = siValue,
+                            summary = "Supplies private calendar events, notifications, accounts & local LLM",
+                            leadingIcon = painterResource(R.drawable.oui_ic_summarize_notification),
+                            onClick = {
+                                when (siSnapshot.status) {
+                                    SiConnectionStatus.PERMISSION_REQUIRED ->
+                                        siPermissionLauncher.launch(SystemIntelligenceClient.PERMISSION_ACCESS_INDEXED_FILES)
+                                    SiConnectionStatus.LOCKED_IN_SI, SiConnectionStatus.CONNECTED ->
+                                        viewModel.openSystemIntelligenceApp()
+                                    SiConnectionStatus.NOT_INSTALLED ->
+                                        viewModel.refreshIntelligence()
+                                }
+                            },
+                        )
+                        val besValue = when (besSnapshot.status) {
+                            BesConnectionStatus.CONNECTED -> "Connected · ${besSnapshot.devices.size} paired device(s)"
+                            BesConnectionStatus.PERMISSION_REQUIRED -> "Tap to grant BES battery access"
+                            BesConnectionStatus.SETUP_REQUIRED_IN_BES -> "Pair devices in Better Ecosystem Services"
+                            BesConnectionStatus.PAUSED -> "Paused in BES"
+                            BesConnectionStatus.NOT_INSTALLED -> "Better Ecosystem Services not installed"
+                        }
+                        OneUiListRow(
+                            title = "BES paired device batteries",
+                            value = besValue,
+                            summary = "Reads battery & charging state of your other paired devices",
+                            leadingIcon = painterResource(R.drawable.oui_list_ic_general_device),
+                            showDivider = false,
+                            trailing = {
+                                OneUiSwitch(
+                                    checked = isBesConsentGranted,
+                                    onCheckedChange = { enable ->
+                                        if (enable && viewModel.requiresBesRuntimePermission()) {
+                                            besPermissionLauncher.launch(BesBatteryClient.PERMISSION_BES_DEVICES)
+                                        } else {
+                                            viewModel.setBesBatteryConsent(enable)
+                                        }
+                                    },
+                                )
+                            },
+                            onClick = {
+                                when (besSnapshot.status) {
+                                    BesConnectionStatus.PERMISSION_REQUIRED -> {
+                                        if (viewModel.requiresBesRuntimePermission()) {
+                                            besPermissionLauncher.launch(BesBatteryClient.PERMISSION_BES_DEVICES)
+                                        } else {
+                                            viewModel.setBesBatteryConsent(true)
+                                        }
+                                    }
+                                    BesConnectionStatus.SETUP_REQUIRED_IN_BES, BesConnectionStatus.PAUSED, BesConnectionStatus.CONNECTED ->
+                                        viewModel.openBesApp()
+                                    BesConnectionStatus.NOT_INSTALLED -> viewModel.refreshIntelligence()
+                                }
+                            },
+                        )
+                    }
+                }
             }
-        }
 
-        item(key = "sec-updates-about") {
-            OneUiSectionLabel("Updates & about")
-            OneUiCardGroup {
-                OneUiListRow(
-                    title = "Check for updates",
-                    value = updateStatus ?: "v${BuildConfig.VERSION_NAME} · Auto-checks every 24h",
-                    summary = "GitHub Releases (${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO})",
-                    leadingIcon = painterResource(R.drawable.nb_ic_download),
-                    onClick = { viewModel.checkForUpdatesNow() },
-                )
-                OneUiListRow(
-                    title = "Beta releases",
-                    summary = if (isBetaMode) "Including pre-release builds" else "Stable releases only",
-                    leadingIcon = painterResource(R.drawable.oui_list_ic_general_device),
-                    trailing = { OneUiSwitch(checked = isBetaMode, onCheckedChange = viewModel::setBetaModeEnabled) },
-                    onClick = { viewModel.setBetaModeEnabled(!isBetaMode) },
-                )
-                OneUiListRow(
-                    title = "Open source repository",
-                    value = "github.com/${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO}",
-                    summary = "Apache License 2.0 · Forked from MukulBolt9/xz",
-                    leadingIcon = painterResource(R.drawable.oui_ic_info),
-                    showDivider = false,
-                    onClick = { uriHandler.openUri(GitHubUpdater.repoReleasesUrl) },
-                )
+            SettingsSubMenu.NOW_BAR -> {
+                item(key = "sub-nowbar") {
+                    OneUiCardGroup {
+                        OneUiListRow(
+                            title = "Now Bar integration",
+                            summary = "Show live brief pill in Samsung Now Bar and status bar chip",
+                            leadingIcon = painterResource(R.drawable.oui_ic_notifications_sound),
+                            trailing = { OneUiSwitch(checked = isLiveUpdate, onCheckedChange = viewModel::setLiveUpdateEnabled) },
+                            onClick = { viewModel.setLiveUpdateEnabled(!isLiveUpdate) },
+                        )
+                        OneUiListRow(
+                            title = "Show on lock screen",
+                            summary = "Keep live NowBrief notification visible while locked",
+                            leadingIcon = painterResource(R.drawable.oui_quick_panel_icon_eye_comfort_shield),
+                            trailing = { OneUiSwitch(checked = isShowLockscreen, onCheckedChange = viewModel::setShowOnLockscreenEnabled) },
+                            onClick = { viewModel.setShowOnLockscreenEnabled(!isShowLockscreen) },
+                        )
+                        OneUiListRow(
+                            title = "Auto-start on boot",
+                            summary = "Restore live Now Bar service automatically after reboot",
+                            leadingIcon = painterResource(R.drawable.oui_tw_ic_ab_power_mtrl),
+                            trailing = { OneUiSwitch(checked = isAutoStart, onCheckedChange = viewModel::setAutoStartServiceEnabled) },
+                            onClick = { viewModel.setAutoStartServiceEnabled(!isAutoStart) },
+                        )
+                        OneUiListRow(
+                            title = "Battery optimization",
+                            value = if (isIgnoringBattery) "Unrestricted" else "Restricted · tap to fix",
+                            summary = "Prevent Android from pausing background updates",
+                            leadingIcon = painterResource(R.drawable.oui_keyguard_battery_protection),
+                            showDivider = false,
+                            onClick = {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                        data = "package:${context.packageName}".toUri()
+                                    }
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+
+            SettingsSubMenu.HEALTH_AND_PRIVACY -> {
+                item(key = "sub-health-privacy") {
+                    OneUiCardGroup {
+                        val healthFullLabel = when (healthSourceMode) {
+                            "health_connect" -> "Health Connect only"
+                            "device_sensors" -> "Device sensors only"
+                            else -> "Automatic (Health Connect + sensors)"
+                        }
+                        OneUiListRow(
+                            title = "Health data source",
+                            value = healthFullLabel,
+                            leadingIcon = painterResource(R.drawable.nb_ic_vitals),
+                            onClick = { showHealthPicker = true },
+                        )
+                        OneUiListRow(
+                            title = "Hide from Recents",
+                            summary = "Exclude NowBrief from the recent apps switcher",
+                            leadingIcon = painterResource(R.drawable.oui_list_ic_mobile),
+                            trailing = { OneUiSwitch(checked = isHideRecents, onCheckedChange = viewModel::setHideFromRecents) },
+                            onClick = { viewModel.setHideFromRecents(!isHideRecents) },
+                        )
+                        OneUiListRow(
+                            title = "Stealth mode",
+                            summary = "Hide launcher icon and open NowBrief via Quick Settings tile",
+                            leadingIcon = painterResource(R.drawable.oui_ic_quick_settings),
+                            showDivider = false,
+                            trailing = {
+                                OneUiSwitch(
+                                    checked = isStealth,
+                                    onCheckedChange = { enabled ->
+                                        viewModel.setStealthModeEnabled(enabled)
+                                        StealthHelper.setIconHidden(context, enabled)
+                                    },
+                                )
+                            },
+                            onClick = {
+                                val next = !isStealth
+                                viewModel.setStealthModeEnabled(next)
+                                StealthHelper.setIconHidden(context, next)
+                            },
+                        )
+                    }
+                }
+            }
+
+            SettingsSubMenu.ABOUT_AND_UPDATES -> {
+                item(key = "sub-updates-about") {
+                    OneUiCardGroup {
+                        OneUiListRow(
+                            title = "Check for updates",
+                            value = updateStatus ?: "v${BuildConfig.VERSION_NAME} · Auto-checks every 24h",
+                            summary = "GitHub Releases (${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO})",
+                            leadingIcon = painterResource(R.drawable.nb_ic_download),
+                            onClick = { viewModel.checkForUpdatesNow() },
+                        )
+                        OneUiListRow(
+                            title = "Beta releases",
+                            summary = if (isBetaMode) "Including pre-release builds" else "Stable releases only",
+                            leadingIcon = painterResource(R.drawable.oui_list_ic_general_device),
+                            trailing = { OneUiSwitch(checked = isBetaMode, onCheckedChange = viewModel::setBetaModeEnabled) },
+                            onClick = { viewModel.setBetaModeEnabled(!isBetaMode) },
+                        )
+                        OneUiListRow(
+                            title = "Open source repository",
+                            value = "github.com/${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO}",
+                            summary = "Apache License 2.0 · Forked from MukulBolt9/xz",
+                            leadingIcon = painterResource(R.drawable.oui_ic_info),
+                            showDivider = false,
+                            onClick = { uriHandler.openUri(GitHubUpdater.repoReleasesUrl) },
+                        )
+                    }
+                }
             }
         }
+    }
+
+    if (showCustomCardsDialog) {
+        CustomCardsManagerDialog(
+            cards = customCards,
+            onAddCard = viewModel::addCustomBriefCard,
+            onDeleteCard = viewModel::deleteCustomBriefCard,
+            onDismiss = { showCustomCardsDialog = false },
+        )
     }
 
     if (showHealthPicker) {

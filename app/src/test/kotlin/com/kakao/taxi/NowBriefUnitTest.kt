@@ -458,7 +458,18 @@ class NowBriefUnitTest {
             tasks = listOf(task),
         )
         assertTrue(cards.any { it is RelevantBriefCard.FocusAndTasks })
-        assertTrue(cards.any { it is RelevantBriefCard.DailyRecap })
+
+        // Verify reminders card stays hidden when the user has no personal reminders
+        val emptyTaskCards = BriefRelevanceEngine.selectRelevantCards(
+            state = state,
+            health = HealthConnectRepository.HealthSnapshot(steps = 4500L),
+            enabledCategories = BriefCategory.defaultEnabledKeys,
+            customCards = emptyList(),
+            hourOfDay = 14,
+            dayOfWeek = Calendar.WEDNESDAY,
+            tasks = emptyList(),
+        )
+        assertFalse(emptyTaskCards.any { it is RelevantBriefCard.FocusAndTasks })
 
         val script = com.kakao.taxi.ai.BriefAudioPlayer.buildSpokenScript(
             heroTitle = "Good afternoon",

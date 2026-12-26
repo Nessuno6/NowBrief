@@ -178,10 +178,8 @@ object NowBriefWidgetCache {
                 Triple("HEALTH", t, s)
             }
             is RelevantBriefCard.FocusAndTasks -> {
-                val goal = topInsight.focus?.goal?.ifBlank { null }
-                    ?: topInsight.tasks.firstOrNull { !it.done }?.title
-                    ?: "Daily focus"
-                Triple("FOCUS", goal, topInsight.leadSentence)
+                val firstTask = topInsight.tasks.firstOrNull { !it.done }?.title ?: "Reminders"
+                Triple("REMINDERS", firstTask, topInsight.leadSentence)
             }
             is RelevantBriefCard.DeviceBatteries -> {
                 val lowBes = topInsight.besDevices.minByOrNull { it.percent }

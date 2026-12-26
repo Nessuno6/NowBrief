@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-3.15.1-blueviolet" alt="version"/>
+  <img src="https://img.shields.io/badge/Version-3.15.2-blueviolet" alt="version"/>
   <img src="https://img.shields.io/badge/Platform-Samsung%20One%20UI%207%2B-orange" alt="Platform"/>
   <img src="https://img.shields.io/badge/Android-12%2B-brightgreen" alt="Android 12+"/>
   <img src="https://img.shields.io/badge/AI-AICore%20Gemini%20Nano-blue" alt="AICore Gemini Nano"/>

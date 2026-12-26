@@ -259,27 +259,12 @@ sealed interface RelevantBriefCard {
     }
 
     data class FocusAndTasks(
-        val focus: DailyFocus?,
         val tasks: List<BriefTaskItem>,
-        val focusCompleted: Boolean = false,
         override val leadSentence: String,
-        override val relevanceScore: Int = 64,
+        override val relevanceScore: Int = 72,
         override val dismissibleForToday: Boolean = true,
     ) : RelevantBriefCard {
-        override val stableKey = "focus-tasks"
-    }
-
-    data class DailyRecap(
-        val daySummary: String,
-        val personalSummary: String,
-        val tips: List<String>,
-        val quote: String,
-        val isEveningWrapUp: Boolean,
-        override val leadSentence: String,
-        override val relevanceScore: Int = 56,
-        override val dismissibleForToday: Boolean = true,
-    ) : RelevantBriefCard {
-        override val stableKey = if (isEveningWrapUp) "daily-recap-evening" else "daily-recap"
+        override val stableKey = "reminders"
     }
 }
 
@@ -756,53 +741,19 @@ object BriefRelevanceEngine {
             }
         }
 
-        // ── 9c. Daily Focus & Personal Tasks (Morning/Afternoon focus + active tasks anytime) ──
-        if (isOn(BriefCategory.EVENTS_TASKS)) {
-            val focus = state.summary.focus?.takeIf { it.goal.isNotBlank() }
-            val openTasks = tasks.filter { !it.done }
-            val showFocusCard = openTasks.isNotEmpty() || (focus != null && moment != BriefMoment.NIGHT)
-            if (showFocusCard) {
-                val lead = when {
-                    openTasks.size == 1 -> "You have 1 personal reminder to check off."
-                    openTasks.size > 1 -> "You have ${openTasks.size} reminders on your list."
-                    moment == BriefMoment.MORNING -> "A clear focus to anchor your morning."
-                    moment == BriefMoment.AFTERNOON -> "Keep momentum on today's focus."
-                    else -> "Wrap up your focus for today."
-                }
-                candidates.add(
-                    RelevantBriefCard.FocusAndTasks(
-                        focus = focus,
-                        tasks = tasks,
-                        focusCompleted = focusCompletedToday,
-                        leadSentence = lead,
-                        relevanceScore = if (openTasks.isNotEmpty()) 73 else 55,
-                    )
-                )
-            }
-        }
-
-        // ── 9d. AI Daily Digest / Evening Wrap-Up (Gemini Nano on-device synthesis) ──
-        val summaryText = state.summary.daySummary.trim()
-        val personalText = state.summary.personalSummary.trim()
-        val tips = state.summary.tips.filter { it.isNotBlank() }.take(2)
-        val quote = state.summary.quote.trim()
-        if (summaryText.isNotBlank() || personalText.isNotBlank() || tips.isNotEmpty()) {
-            val isEveningWrap = moment == BriefMoment.EVENING || moment == BriefMoment.NIGHT
-            val lead = when (moment) {
-                BriefMoment.MORNING -> "Your morning AI overview."
-                BriefMoment.AFTERNOON -> "Midday snapshot."
-                BriefMoment.EVENING -> "Today's wrap-up."
-                BriefMoment.NIGHT -> "A quick recap before turning in."
+        // ── 9c. Personal Reminders (ONLY when the user actually has real reminders — zero fake boilerplate) ──
+        if (isOn(BriefCategory.EVENTS_TASKS) && tasks.isNotEmpty()) {
+            val openCount = tasks.count { !it.done }
+            val lead = when {
+                openCount == 0 -> "All of your reminders are checked off."
+                openCount == 1 -> "You have 1 reminder on your list."
+                else -> "You have $openCount reminders on your list."
             }
             candidates.add(
-                RelevantBriefCard.DailyRecap(
-                    daySummary = summaryText,
-                    personalSummary = personalText,
-                    tips = tips,
-                    quote = quote,
-                    isEveningWrapUp = isEveningWrap,
+                RelevantBriefCard.FocusAndTasks(
+                    tasks = tasks,
                     leadSentence = lead,
-                    relevanceScore = if (isEveningWrap) 60 else 50,
+                    relevanceScore = if (openCount > 0) 73 else 45,
                 )
             )
         }

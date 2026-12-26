@@ -110,8 +110,8 @@ data class BriefCardActions(
     val onOpenCalendar: (Long) -> Unit,
     val onOpenDeviceCare: () -> Unit,
     val onOpenPhoto: (String) -> Unit,
-    val onToggleFocusCompleted: () -> Unit,
     val onToggleTask: (String) -> Unit,
+    val onDeleteTask: (String) -> Unit,
     val onAddTaskClick: () -> Unit,
     val onOpenArticle: (NewsArticle) -> Unit,
     val onOpenMaps: (String) -> Unit,
@@ -312,20 +312,11 @@ fun RelevantBriefBlock(
                 )
             }
             is RelevantBriefCard.FocusAndTasks -> {
-                FocusAndTasksBriefCard(
-                    focus = card.focus,
+                RemindersBriefCard(
                     tasks = card.tasks,
-                    focusCompleted = card.focusCompleted,
-                    onToggleFocus = actions.onToggleFocusCompleted,
                     onToggleTask = actions.onToggleTask,
+                    onDeleteTask = actions.onDeleteTask,
                     onAddTask = actions.onAddTaskClick,
-                )
-            }
-            is RelevantBriefCard.DailyRecap -> {
-                DailyRecapBriefCard(
-                    card = card,
-                    state = state,
-                    waterCups = waterCups,
                 )
             }
         }
@@ -1854,21 +1845,19 @@ private fun NextAlarmBriefCard(
     }
 }
 
-// ─── INTERACTIVE DAILY FOCUS & QUICK REMINDERS CARD ───────────────────
+// ─── INTERACTIVE REMINDERS CARD (shown ONLY when user has real reminders) ──
 @Composable
-private fun FocusAndTasksBriefCard(
-    focus: DailyFocus?,
+private fun RemindersBriefCard(
     tasks: List<BriefTaskItem>,
-    focusCompleted: Boolean,
-    onToggleFocus: () -> Unit,
     onToggleTask: (String) -> Unit,
+    onDeleteTask: (String) -> Unit,
     onAddTask: () -> Unit,
 ) {
     val c = OneUi.colors
     FrostedBriefCard {
         Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Focus & reminders", style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = c.onSurface)
+                Text("Reminders", style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = c.onSurface)
                 Box(
                     Modifier
                         .clip(CircleShape)
@@ -1880,40 +1869,8 @@ private fun FocusAndTasksBriefCard(
                 }
             }
 
-            if (focus != null && focus.goal.isNotBlank()) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .recoilClickable(RecoilKind.List, RoundedCornerShape(12.dp), onClick = onToggleFocus)
-                        .padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(
-                        painterResource(R.drawable.oui_ms_check_circle),
-                        contentDescription = "Toggle focus",
-                        tint = if (focusCompleted) c.positive else c.onSurfaceTertiary,
-                        modifier = Modifier.padding(top = 2.dp).size(20.dp),
-                    )
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = focus.goal,
-                            style = OneUi.type.body.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                textDecoration = if (focusCompleted) TextDecoration.LineThrough else TextDecoration.None,
-                            ),
-                            color = if (focusCompleted) c.onSurfaceVariant else c.onSurface,
-                        )
-                        if (focus.steps.isNotBlank()) {
-                            Text(focus.steps, style = OneUi.type.caption, color = c.onSurfaceVariant)
-                        }
-                    }
-                }
-            }
-
-            tasks.take(5).forEach { task ->
-                HorizontalDivider(thickness = 0.5.dp, color = c.divider)
+            tasks.take(6).forEachIndexed { idx, task ->
+                if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = c.divider)
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -1939,77 +1896,21 @@ private fun FocusAndTasksBriefCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                }
-            }
-        }
-    }
-}
-
-// ─── AI DAILY RECAP / EVENING WRAP-UP CARD ────────────────────────────
-@Composable
-private fun DailyRecapBriefCard(
-    card: RelevantBriefCard.DailyRecap,
-    state: BriefState,
-    waterCups: Int,
-) {
-    val c = OneUi.colors
-    FrostedBriefCard {
-        Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(
-                    Modifier.size(28.dp).clip(CircleShape).background(Brush.linearGradient(OneUiAiGradient.Stops)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(painterResource(R.drawable.oui_tw_ic_ai_assistant), null, tint = OneUiGray.G01, modifier = Modifier.size(15.dp))
-                }
-                Text(
-                    text = if (card.isEveningWrapUp) "Daily wrap-up" else "On-device AI brief",
-                    style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
-                    color = c.onSurface,
-                )
-            }
-            if (card.daySummary.isNotBlank()) {
-                Text(card.daySummary, style = OneUi.type.body, color = c.onSurface)
-            }
-            if (card.personalSummary.isNotBlank() && card.personalSummary != card.daySummary) {
-                Text(card.personalSummary, style = OneUi.type.listSecondary, color = c.onSurfaceVariant)
-            }
-            if (card.isEveningWrapUp) {
-                val wbMins = state.telemetry.wellbeing.totalMinutesToday
-                val chips = buildList {
-                    if (wbMins > 0L) {
-                        val h = wbMins / 60
-                        val m = wbMins % 60
-                        add(if (h > 0L) "Screen ${h}h ${m}m" else "Screen ${m}m")
-                    }
-                    if (waterCups > 0) add("$waterCups cups water")
-                    val photoCount = state.telemetry.galleryStories.size
-                    if (photoCount > 0) add("$photoCount photos")
-                }
-                if (chips.isNotEmpty()) {
-                    Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    Box(
+                        Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .recoilClickable(RecoilKind.Button, CircleShape) { onDeleteTask(task.id) },
+                        contentAlignment = Alignment.Center,
                     ) {
-                        chips.forEach { label ->
-                            Box(
-                                Modifier
-                                    .clip(CircleShape)
-                                    .background(c.surfaceContainer)
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                            ) {
-                                Text(label, style = OneUi.type.caption.copy(fontWeight = FontWeight.Medium), color = c.onSurface)
-                            }
-                        }
+                        Icon(
+                            painterResource(R.drawable.nb_ic_close),
+                            contentDescription = "Delete reminder",
+                            tint = c.onSurfaceTertiary,
+                            modifier = Modifier.size(13.dp),
+                        )
                     }
                 }
-            }
-            card.tips.forEach { tip ->
-                Text("• $tip", style = OneUi.type.caption, color = c.onSurfaceVariant)
-            }
-            if (card.quote.isNotBlank()) {
-                HorizontalDivider(thickness = 0.5.dp, color = c.divider)
-                Text("“${card.quote}”", style = OneUi.type.caption, color = c.onSurfaceTertiary)
             }
         }
     }

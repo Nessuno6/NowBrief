@@ -331,15 +331,8 @@ class NowBriefRepository(
                 } finally {
                     aiCoreEngine.unload("brief generation complete")
                 }
-                val timeOfDay = when {
-                    hour < 12 -> "morning"
-                    hour < 17 -> "afternoon"
-                    else -> "evening"
-                }
-                val focus = buildFallbackFocus(weather, siSnap, timeOfDay)
-
                 val newState = BriefState(
-                    summary = summary.copy(focus = focus),
+                    summary = summary.copy(focus = null),
                     weather = weather,
                     news = news,
                     siSnapshot = siSnap,
