@@ -57,6 +57,12 @@ class NowBriefRepository(
         fun googleNewsRss(cc: String, lang: String) =
             "https://news.google.com/rss?hl=$lang-${cc.uppercase()}&gl=${cc.uppercase()}&ceid=${cc.uppercase()}:$lang"
 
+        // Google News topic / custom interest RSS search — 100% keyless
+        fun googleNewsSearchRss(query: String, cc: String, lang: String): String {
+            val encoded = java.net.URLEncoder.encode(query.trim(), "UTF-8")
+            return "https://news.google.com/rss/search?q=$encoded&hl=$lang-${cc.uppercase()}&gl=${cc.uppercase()}&ceid=${cc.uppercase()}:$lang"
+        }
+
         // Country-specific trusted local RSS feeds (all keyless)
         private val RSS_LOCAL_BY_COUNTRY = mapOf(
             "in" to listOf(
@@ -215,6 +221,23 @@ class NowBriefRepository(
         return snap
     }
 
+    /** Fast news-only refresh used immediately after the user edits News interests. */
+    suspend fun refreshNewsOnly(): List<NewsArticle> {
+        val news = withTimeoutOrNull(12_000L) { fetchNews() } ?: _briefState.value.news
+        val current = _briefState.value
+        val topTitles = news.take(2).joinToString(" · ") { it.title }
+        val updatedSummary = if (topTitles.isNotBlank()) {
+            current.summary.copy(newsSummary = topTitles)
+        } else current.summary
+        val updated = current.copy(
+            news = news,
+            summary = updatedSummary,
+            lastUpdated = if (current.lastUpdated == 0L) System.currentTimeMillis() else current.lastUpdated,
+        )
+        _briefState.value = updated
+        return news
+    }
+
     fun getContextualGreeting(): String {
         val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
         val greetings = when {
@@ -231,17 +254,33 @@ class NowBriefRepository(
         _briefState.value = _briefState.value.copy(isLoading = true, error = null)
         try {
             coroutineScope {
-                val weatherJob = async { fetchWeather() }
-                val siJob = async { siClient.fetchBriefSnapshot() }
-                val aiStatusJob = async { aiCoreEngine.inspectStatus() }
-                val healthJob = async { runCatching { healthAggregator.getBestHealthSnapshot() }.getOrNull() }
+                val weatherJob = async {
+                    withTimeoutOrNull(12_000L) { fetchWeather() }
+                        ?: _briefState.value.weather
+                }
+                val siJob = async {
+                    withTimeoutOrNull(8_000L) { siClient.fetchBriefSnapshot() }
+                        ?: _briefState.value.siSnapshot
+                }
+                val aiStatusJob = async {
+                    withTimeoutOrNull(6_000L) { aiCoreEngine.inspectStatus() }
+                }
+                val healthJob = async {
+                    withTimeoutOrNull(6_000L) {
+                        runCatching { healthAggregator.getBestHealthSnapshot() }.getOrNull()
+                    }
+                }
                 val weather = weatherJob.await()
-                val newsJob = async { fetchNews() }
+                val newsJob = async {
+                    withTimeoutOrNull(12_000L) { fetchNews() } ?: _briefState.value.news
+                }
                 val siSnap = siJob.await()
                 aiStatusJob.await()
                 val healthSnap = healthJob.await()
 
-                val telemetry = telemetryCollector.collect(siSnap, weather, triggerBesRefresh = true)
+                val telemetry = withTimeoutOrNull(6_000L) {
+                    telemetryCollector.collect(siSnap, weather, triggerBesRefresh = true)
+                } ?: _briefState.value.telemetry
                 val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
                 val quickFallback = buildDeterministicFallbackSummary(weather, _briefState.value.news, siSnap, hour)
 
@@ -765,25 +804,40 @@ JSON keys: quote, musicTitle, musicArtist, musicMoodTags (array of 2 words), mus
         val imageUrl: String?,
     )
 
-    private fun fetchRss(url: String, defaultCategory: String, sourceName: String): List<RssItem> {
+    private fun fetchRss(
+        url: String,
+        defaultCategory: String,
+        sourceName: String,
+        forceCategory: Boolean = false,
+    ): List<RssItem> {
         return try {
             val xml = httpGetSafe(url, mapOf("User-Agent" to "NowBriefApp/3.6 RSS reader"))
-            parseRssXml(xml, defaultCategory, sourceName)
+            parseRssXml(xml, defaultCategory, sourceName, forceCategory)
         } catch (e: Exception) {
             Log.w(TAG, "RSS fetch failed $url: ${e.message}")
             emptyList()
         }
     }
 
-    private fun parseRssXml(xml: String, defaultCategory: String, sourceName: String): List<RssItem> {
+    private fun parseRssXml(
+        xml: String,
+        defaultCategory: String,
+        sourceName: String,
+        forceCategory: Boolean = false,
+    ): List<RssItem> {
         val items = mutableListOf<RssItem>()
         val itemPattern = Regex("""<(?:item|entry)[^>]*>(.*?)</(?:item|entry)>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
         fun tag(block: String, name: String): String {
             val pattern = Regex("""<$name[^>]*>(?:<!\[CDATA\[)?(.*?)(?:]]>)?</$name>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
             return pattern.find(block)?.groupValues?.get(1)?.trim()
+                ?.replace("&nbsp;", " ")?.replace("&#160;", " ")
                 ?.replace("&amp;", "&")?.replace("&lt;", "<")?.replace("&gt;", ">")
-                ?.replace("&quot;", "\"")?.replace("&#39;", "'")
-                ?.replace(Regex("<[^>]+>"), "")
+                ?.replace("&quot;", "\"")?.replace("&#39;", "'")?.replace("&apos;", "'")
+                ?.replace("&#8217;", "’")?.replace("&#8216;", "‘")
+                ?.replace("&#8220;", "“")?.replace("&#8221;", "”")
+                ?.replace("&#8211;", "–")?.replace("&#8212;", "—")
+                ?.replace(Regex("<[^>]+>"), " ")
+                ?.replace(Regex("\\s+"), " ")
                 ?.trim() ?: ""
         }
         fun attrOrTag(block: String, tagName: String, attr: String): String {
@@ -809,7 +863,7 @@ JSON keys: quote, musicTitle, musicArtist, musicMoodTags (array of 2 words), mus
             val link = attrOrTag(block, "link", "href").ifBlank { tag(block, "guid") }
             val desc = tag(block, "description").ifBlank { tag(block, "summary") }.ifBlank { tag(block, "content") }.take(300)
             val date = tag(block, "pubDate").ifBlank { tag(block, "published") }.ifBlank { tag(block, "updated") }
-            val cat = tag(block, "category").ifBlank { defaultCategory }
+            val cat = if (forceCategory) defaultCategory else tag(block, "category").ifBlank { defaultCategory }
 
             // Google News RSS includes <source url="https://www.bbc.co.uk">BBC News</source>
             val rssSourceTag = tag(block, "source")
@@ -874,25 +928,89 @@ JSON keys: quote, musicTitle, musicArtist, musicMoodTags (array of 2 words), mus
     private suspend fun fetchNews(): List<NewsArticle> = withContext(Dispatchers.IO) {
         val cc = cachedCountryCode.lowercase()
         val lang = languageForCountry(cc)
+        val interests = runCatching { dataStore.newsInterests.first() }
+            .getOrDefault(NewsInterestsConfig())
+
+        val activeTopics = interests.selectedTopicEnums.ifEmpty {
+            if (interests.customTopics.isEmpty()) listOf(NewsInterestTopic.LOCAL_TOP, NewsInterestTopic.WORLD)
+            else emptyList()
+        }
 
         val rssArticles = coroutineScope {
             val jobs = mutableListOf<kotlinx.coroutines.Deferred<List<RssItem>>>()
-            jobs.add(async { fetchRss(googleNewsRss(cc, lang), "General", "Google News ${cc.uppercase()}") })
-            RSS_LOCAL_BY_COUNTRY[cc]?.forEach { (cat, url) ->
-                jobs.add(async { fetchRss(url, cat, "") })
+
+            // Custom user-defined topics first (Google News keyless search RSS)
+            interests.customTopics.forEach { customTopic ->
+                jobs.add(
+                    async {
+                        fetchRss(
+                            url = googleNewsSearchRss(customTopic, cc, lang),
+                            defaultCategory = customTopic,
+                            sourceName = "",
+                            forceCategory = true,
+                        )
+                    }
+                )
             }
-            RSS_GLOBAL.forEach { (cat, url) ->
-                jobs.add(async { fetchRss(url, cat, "") })
+
+            // Selected built-in interest topics
+            activeTopics.forEach { topic ->
+                when {
+                    topic == NewsInterestTopic.LOCAL_TOP -> {
+                        jobs.add(async { fetchRss(googleNewsRss(cc, lang), "General", "Google News ${cc.uppercase()}", forceCategory = true) })
+                        RSS_LOCAL_BY_COUNTRY[cc]?.forEach { (cat, url) ->
+                            jobs.add(async { fetchRss(url, cat, "", forceCategory = true) })
+                        }
+                    }
+                    topic.searchQuery != null -> {
+                        jobs.add(
+                            async {
+                                fetchRss(
+                                    url = googleNewsSearchRss(topic.searchQuery, cc, lang),
+                                    defaultCategory = topic.categoryName,
+                                    sourceName = "",
+                                    forceCategory = true,
+                                )
+                            }
+                        )
+                    }
+                    else -> {
+                        RSS_GLOBAL.filter { (cat, _) -> cat.equals(topic.categoryName, ignoreCase = true) }
+                            .forEach { (cat, url) ->
+                                jobs.add(async { fetchRss(url, cat, "", forceCategory = true) })
+                            }
+                    }
+                }
             }
+
             jobs.flatMap { it.await() }
         }
 
-        val combined = rssArticles
-            .distinctBy { it.title.take(55) }
-            .sortedByDescending { parseRssDateMs(it.pubDate) }
-            .map { it.toArticle() }
-            .take(30)
+        // Deduplicate & interleave across interests so custom/niche topics aren't drowned out by high-volume feeds
+        val deduped = rssArticles.distinctBy { it.title.lowercase().take(55) }
+        val customSet = interests.customTopics.map { it.lowercase() }.toSet()
+        val buckets = deduped
+            .groupBy { it.category }
+            .entries
+            .sortedByDescending { (cat, _) -> if (cat.lowercase() in customSet) 1 else 0 }
+            .map { (_, list) -> list.sortedByDescending { parseRssDateMs(it.pubDate) } }
 
+        val interleaved = mutableListOf<RssItem>()
+        var round = 0
+        while (interleaved.size < 36) {
+            var addedAny = false
+            for (bucket in buckets) {
+                if (round < bucket.size) {
+                    interleaved.add(bucket[round])
+                    addedAny = true
+                    if (interleaved.size >= 36) break
+                }
+            }
+            if (!addedAny) break
+            round++
+        }
+
+        val combined = interleaved.map { it.toArticle() }
         if (combined.isNotEmpty()) return@withContext combined
 
         val now = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date())

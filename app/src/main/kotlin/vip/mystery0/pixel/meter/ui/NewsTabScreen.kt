@@ -2,17 +2,22 @@ package com.kakao.taxi.ui
 
 import android.net.Uri
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -20,10 +25,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.kakao.taxi.R
 import com.kakao.taxi.data.model.NewsArticle
+import com.kakao.taxi.data.model.NewsInterestsConfig
 import com.kakao.taxi.oneui.OneUi
 import com.kakao.taxi.oneui.OneUiCapsuleButton
 import com.kakao.taxi.oneui.OneUiCardGroup
@@ -34,14 +42,17 @@ import com.kakao.taxi.oneui.recoilClickable
 
 fun LazyListScope.newsTabContent(
     articles: List<NewsArticle>,
+    interests: NewsInterestsConfig,
     selectedCategory: String,
     onSelectCategory: (String) -> Unit,
+    onOpenInterests: () -> Unit,
     isWide: Boolean,
     onOpenArticle: (NewsArticle) -> Unit,
     onRefresh: () -> Unit,
 ) {
     val categories = listOf("All") + articles.map { it.category }.filter { it.isNotBlank() }.distinct()
-    val filtered = if (selectedCategory == "All") articles else articles.filter { it.category.equals(selectedCategory, ignoreCase = true) }
+    val effectiveCategory = if (selectedCategory in categories) selectedCategory else "All"
+    val filtered = if (effectiveCategory == "All") articles else articles.filter { it.category.equals(effectiveCategory, ignoreCase = true) }
 
     item(key = "news-chips") {
         Row(
@@ -50,11 +61,35 @@ fun LazyListScope.newsTabContent(
                 .horizontalScroll(rememberScrollState())
                 .padding(bottom = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
+            val c = OneUi.colors
+            Row(
+                modifier = Modifier
+                    .height(36.dp)
+                    .clip(CircleShape)
+                    .background(c.surfaceContainer)
+                    .recoilClickable(RecoilKind.Button, CircleShape, onClick = onOpenInterests)
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.oui_tw_ic_ab_edit_mtrl),
+                    contentDescription = "News interests",
+                    tint = c.onSurface,
+                    modifier = Modifier.size(15.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = if (interests.totalCount > 0) "Interests (${interests.totalCount})" else "Interests",
+                    style = OneUi.type.chip.copy(fontWeight = FontWeight.Medium),
+                    color = c.onSurface,
+                )
+            }
             categories.forEach { cat ->
                 OneUiChip(
                     text = cat,
-                    selected = cat == selectedCategory,
+                    selected = cat == effectiveCategory,
                     onClick = { onSelectCategory(cat) },
                 )
             }

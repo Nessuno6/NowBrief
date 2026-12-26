@@ -6,21 +6,34 @@ import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
+import android.os.CancellationSignal
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.kakao.taxi.data.model.SiConnectionStatus
 import com.kakao.taxi.data.model.SiContextItem
 import com.kakao.taxi.data.model.SiStats
 import com.kakao.taxi.data.model.SystemIntelligenceSnapshot
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.Executors
+import kotlin.coroutines.resume
 
 /**
  * Client bridge into the user's System Intelligence app (`com.nessuno6.systemintelligence`).
  * Queries `content://com.nessuno6.systemintelligence.provider` guarded by
  * `com.nessuno6.systemintelligence.permission.ACCESS_INDEXED_FILES` and respects
  * System Intelligence's Zero-Trust Privacy allowlist.
+ *
+ * All Binder IPC calls run on a dedicated daemon executor with strict timeouts and
+ * [CancellationSignal] so a busy or deadlocked remote SQLite pool can NEVER hang NowBrief.
  */
 class SystemIntelligenceClient(private val context: Context) {
+
+    private val ipcExecutor = Executors.newCachedThreadPool { r ->
+        Thread(r, "SI-IPC").apply { isDaemon = true }
+    }
 
     fun isInstalled(): Boolean = runCatching {
         context.packageManager.getPackageInfo(PACKAGE_NAME, 0)
@@ -39,25 +52,53 @@ class SystemIntelligenceClient(private val context: Context) {
         true
     }.getOrDefault(false)
 
+    private suspend fun <T> runTimedIpc(
+        timeoutMs: Long,
+        block: (CancellationSignal) -> T,
+    ): T? = withTimeoutOrNull(timeoutMs) {
+        suspendCancellableCoroutine { cont ->
+            val signal = CancellationSignal()
+            cont.invokeOnCancellation { runCatching { signal.cancel() } }
+            ipcExecutor.execute {
+                try {
+                    val value = block(signal)
+                    if (cont.isActive) cont.resume(value)
+                } catch (e: SecurityException) {
+                    if (cont.isActive) cont.resumeWith(Result.failure(e))
+                } catch (e: Throwable) {
+                    Log.w(TAG, "SI IPC failed: ${e.message}")
+                    if (cont.isActive) cont.resume(null)
+                }
+            }
+        }
+    }
+
     suspend fun probeStatusAndStats(): Pair<SiConnectionStatus, SiStats?> = withContext(Dispatchers.IO) {
         if (!isInstalled()) return@withContext SiConnectionStatus.NOT_INSTALLED to null
         if (!hasRuntimePermission()) return@withContext SiConnectionStatus.PERMISSION_REQUIRED to null
 
         try {
             val uri = Uri.parse("content://$AUTHORITY/stats")
-            context.contentResolver.query(uri, null, null, null, null)?.use { c ->
-                if (c.moveToFirst()) {
-                    val stats = SiStats(
-                        totalItems = c.getIntOrDefault("total_items", 0),
-                        embeddedItems = c.getIntOrDefault("embedded_items", 0),
-                        lastRunMs = c.getLongOrDefault("last_run_ms", 0L),
-                        lastRunSummary = c.getStringOrEmpty("last_run_summary"),
-                        modelSignature = c.getStringOrEmpty("model_signature"),
-                    )
-                    return@withContext SiConnectionStatus.CONNECTED to stats
+            val result = runTimedIpc(IPC_TIMEOUT_MS) { signal ->
+                context.contentResolver.query(uri, null, null, null, null, signal)?.use { c ->
+                    if (c.moveToFirst()) {
+                        return@runTimedIpc SiConnectionStatus.CONNECTED to SiStats(
+                            totalItems = c.getIntOrDefault("total_items", 0),
+                            embeddedItems = c.getIntOrDefault("embedded_items", 0),
+                            lastRunMs = c.getLongOrDefault("last_run_ms", 0L),
+                            lastRunSummary = c.getStringOrEmpty("last_run_summary"),
+                            modelSignature = c.getStringOrEmpty("model_signature"),
+                        )
+                    }
                 }
+                SiConnectionStatus.CONNECTED to SiStats()
             }
-            SiConnectionStatus.CONNECTED to SiStats()
+            if (result == null) {
+                Log.w(TAG, "System Intelligence stats query timed out after ${IPC_TIMEOUT_MS}ms (provider busy/locked)")
+                SiConnectionStatus.CONNECTED to null
+            } else {
+                result
+            }
         } catch (_: SecurityException) {
             SiConnectionStatus.LOCKED_IN_SI to null
         } catch (_: Exception) {
@@ -75,6 +116,14 @@ class SystemIntelligenceClient(private val context: Context) {
             return@withContext SystemIntelligenceSnapshot(
                 status = status,
                 stats = stats,
+            )
+        }
+        // If stats itself timed out (stats == null), skip heavy queries so we never stall the brief
+        if (stats == null) {
+            return@withContext SystemIntelligenceSnapshot(
+                status = SiConnectionStatus.CONNECTED,
+                stats = null,
+                fetchedAtMs = System.currentTimeMillis(),
             )
         }
 
@@ -146,15 +195,17 @@ class SystemIntelligenceClient(private val context: Context) {
     suspend fun probeLocalLlmStatus(): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         if (!isInstalled() || !hasRuntimePermission()) return@withContext false to ""
         runCatching {
-            val bundle = context.contentResolver.call(
-                Uri.parse("content://$AUTHORITY"),
-                METHOD_LOCAL_LLM_STATUS,
-                null,
-                null,
-            )
-            val ready = bundle?.getBoolean("ready", false) == true
-            val modelName = bundle?.getString("model_name").orEmpty()
-            ready to modelName
+            runTimedIpc(IPC_TIMEOUT_MS) {
+                val bundle = context.contentResolver.call(
+                    Uri.parse("content://$AUTHORITY"),
+                    METHOD_LOCAL_LLM_STATUS,
+                    null,
+                    null,
+                )
+                val ready = bundle?.getBoolean("ready", false) == true
+                val modelName = bundle?.getString("model_name").orEmpty()
+                ready to modelName
+            } ?: (false to "")
         }.getOrDefault(false to "")
     }
 
@@ -176,12 +227,14 @@ class SystemIntelligenceClient(private val context: Context) {
                     putString("prompt", prompt)
                     putBoolean("prefer_overnight", false)
                 }
-                val bundle = context.contentResolver.call(
-                    Uri.parse("content://$AUTHORITY"),
-                    METHOD_RUN_LOCAL_LLM,
-                    prompt,
-                    extras,
-                ) ?: throw IllegalStateException("No response from System Intelligence on-device LLM")
+                val bundle = runTimedIpc(LLM_IPC_TIMEOUT_MS) {
+                    context.contentResolver.call(
+                        Uri.parse("content://$AUTHORITY"),
+                        METHOD_RUN_LOCAL_LLM,
+                        prompt,
+                        extras,
+                    )
+                } ?: throw IllegalStateException("System Intelligence on-device LLM timed out")
                 val ok = bundle.getBoolean("ok", false)
                 val reply = bundle.getString("reply").orEmpty().trim()
                 val modelName = bundle.getString("model_name").orEmpty().ifBlank { "System Intelligence AI" }
@@ -193,7 +246,7 @@ class SystemIntelligenceClient(private val context: Context) {
             }
         }
 
-    private fun queryItemsByType(type: String, limit: Int): List<SiContextItem> {
+    private suspend fun queryItemsByType(type: String, limit: Int): List<SiContextItem> {
         val uri = Uri.parse("content://$AUTHORITY/items").buildUpon()
             .appendQueryParameter("type", type)
             .appendQueryParameter("limit", limit.coerceIn(1, 500).toString())
@@ -201,28 +254,30 @@ class SystemIntelligenceClient(private val context: Context) {
         return queryItemsCursor(uri)
     }
 
-    private fun queryItemsCursor(uri: Uri): List<SiContextItem> {
-        val list = mutableListOf<SiContextItem>()
-        context.contentResolver.query(uri, null, null, null, null)?.use { c ->
-            while (c.moveToNext()) {
-                val id = c.getStringOrEmpty("id")
-                if (id.isBlank()) continue
-                list.add(
-                    SiContextItem(
-                        id = id,
-                        type = c.getStringOrEmpty("type").ifBlank { "FILE" },
-                        title = c.getStringOrEmpty("title"),
-                        subtitle = c.getStringOrEmpty("subtitle"),
-                        shortDescription = c.getStringOrEmpty("short_description"),
-                        bodyText = c.getStringOrEmpty("body_text"),
-                        tags = c.getStringOrEmpty("tags"),
-                        uri = c.getStringOrEmpty("uri"),
-                        timestampMs = c.getLongOrDefault("timestamp_ms", 0L),
-                    ),
-                )
+    private suspend fun queryItemsCursor(uri: Uri): List<SiContextItem> {
+        return runTimedIpc(IPC_TIMEOUT_MS) { signal ->
+            val list = mutableListOf<SiContextItem>()
+            context.contentResolver.query(uri, null, null, null, null, signal)?.use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getStringOrEmpty("id")
+                    if (id.isBlank()) continue
+                    list.add(
+                        SiContextItem(
+                            id = id,
+                            type = c.getStringOrEmpty("type").ifBlank { "FILE" },
+                            title = c.getStringOrEmpty("title"),
+                            subtitle = c.getStringOrEmpty("subtitle"),
+                            shortDescription = c.getStringOrEmpty("short_description"),
+                            bodyText = c.getStringOrEmpty("body_text"),
+                            tags = c.getStringOrEmpty("tags"),
+                            uri = c.getStringOrEmpty("uri"),
+                            timestampMs = c.getLongOrDefault("timestamp_ms", 0L),
+                        ),
+                    )
+                }
             }
-        }
-        return list
+            list
+        }.orEmpty()
     }
 
     private fun Cursor.getStringOrEmpty(col: String): String {
@@ -241,6 +296,9 @@ class SystemIntelligenceClient(private val context: Context) {
     }
 
     companion object {
+        private const val TAG = "SystemIntelligenceClient"
+        private const val IPC_TIMEOUT_MS = 3_000L
+        private const val LLM_IPC_TIMEOUT_MS = 20_000L
         const val PACKAGE_NAME = "com.nessuno6.systemintelligence"
         const val AUTHORITY = "com.nessuno6.systemintelligence.provider"
         const val PERMISSION_ACCESS_INDEXED_FILES =

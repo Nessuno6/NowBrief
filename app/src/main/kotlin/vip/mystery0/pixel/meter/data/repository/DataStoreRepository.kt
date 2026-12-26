@@ -131,6 +131,11 @@ class DataStoreRepository(private val dataStore: DataStore<Preferences>) {
         val KEY_BRIEF_TASKS = stringPreferencesKey("key_brief_tasks")
         val KEY_DAILY_STEP_GOAL = intPreferencesKey("key_daily_step_goal")
         val KEY_FOCUS_COMPLETED_DATE = stringPreferencesKey("key_focus_completed_date")
+
+        // News interests (built-in topic keys + user custom topic keywords)
+        val KEY_NEWS_INTEREST_TOPICS = stringSetPreferencesKey("key_news_interest_topics")
+        val KEY_NEWS_INTEREST_CUSTOMIZED = booleanPreferencesKey("key_news_interest_customized")
+        val KEY_NEWS_CUSTOM_TOPICS = stringPreferencesKey("key_news_custom_topics")
     }
 
     val isLiveUpdateEnabled: Flow<Boolean> = dataStore.data
@@ -1026,6 +1031,79 @@ class DataStoreRepository(private val dataStore: DataStore<Preferences>) {
                 }
             )
         }
+        return arr.toString()
+    }
+
+    // ── News interests (topics + custom keywords) ────────────────────────
+
+    val newsInterests: Flow<com.kakao.taxi.data.model.NewsInterestsConfig> = dataStore.data.map { prefs ->
+        val customized = prefs[KEY_NEWS_INTEREST_CUSTOMIZED] ?: false
+        val topics = if (customized) {
+            prefs[KEY_NEWS_INTEREST_TOPICS] ?: emptySet()
+        } else {
+            com.kakao.taxi.data.model.NewsInterestTopic.defaultEnabledKeys
+        }
+        val custom = parseStringList(prefs[KEY_NEWS_CUSTOM_TOPICS].orEmpty())
+        com.kakao.taxi.data.model.NewsInterestsConfig(
+            selectedTopics = topics,
+            customTopics = custom,
+        )
+    }
+
+    suspend fun toggleNewsInterestTopic(topicKey: String) {
+        dataStore.edit { p ->
+            val current = if (p[KEY_NEWS_INTEREST_CUSTOMIZED] == true) {
+                (p[KEY_NEWS_INTEREST_TOPICS] ?: emptySet()).toMutableSet()
+            } else {
+                com.kakao.taxi.data.model.NewsInterestTopic.defaultEnabledKeys.toMutableSet()
+            }
+            if (topicKey in current) current.remove(topicKey) else current.add(topicKey)
+            p[KEY_NEWS_INTEREST_CUSTOMIZED] = true
+            p[KEY_NEWS_INTEREST_TOPICS] = current
+        }
+    }
+
+    suspend fun addCustomNewsTopic(rawTopic: String) {
+        val clean = rawTopic.trim().replace(Regex("\\s+"), " ").take(40)
+        if (clean.isBlank()) return
+        dataStore.edit { p ->
+            val list = parseStringList(p[KEY_NEWS_CUSTOM_TOPICS].orEmpty()).toMutableList()
+            if (list.none { it.equals(clean, ignoreCase = true) }) {
+                list.add(0, clean)
+            }
+            p[KEY_NEWS_CUSTOM_TOPICS] = serializeStringList(list.take(15))
+        }
+    }
+
+    suspend fun removeCustomNewsTopic(topic: String) {
+        dataStore.edit { p ->
+            val list = parseStringList(p[KEY_NEWS_CUSTOM_TOPICS].orEmpty())
+                .filterNot { it.equals(topic, ignoreCase = true) }
+            p[KEY_NEWS_CUSTOM_TOPICS] = serializeStringList(list)
+        }
+    }
+
+    suspend fun resetNewsInterestsToDefault() {
+        dataStore.edit { p ->
+            p[KEY_NEWS_INTEREST_CUSTOMIZED] = false
+            p[KEY_NEWS_INTEREST_TOPICS] = com.kakao.taxi.data.model.NewsInterestTopic.defaultEnabledKeys
+            p[KEY_NEWS_CUSTOM_TOPICS] = "[]"
+        }
+    }
+
+    private fun parseStringList(raw: String): List<String> {
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                arr.optString(i, "").trim().takeIf { it.isNotBlank() }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun serializeStringList(items: List<String>): String {
+        val arr = JSONArray()
+        items.forEach { arr.put(it) }
         return arr.toString()
     }
 

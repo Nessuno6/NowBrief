@@ -5,12 +5,17 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
+import android.os.CancellationSignal
 import androidx.core.content.ContextCompat
 import com.kakao.taxi.data.model.BesConnectionStatus
 import com.kakao.taxi.data.model.BesDeviceBattery
 import com.kakao.taxi.data.model.BesDevicesSnapshot
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.Executors
+import kotlin.coroutines.resume
 
 /**
  * Client bridge to Better Ecosystem Services (`com.deangelis.betterecosystemservices`)
@@ -20,6 +25,10 @@ import kotlinx.coroutines.withContext
  * (both in-app consent and any runtime permission if declared by BES).
  */
 class BesBatteryClient(private val context: Context) {
+
+    private val ipcExecutor = Executors.newCachedThreadPool { r ->
+        Thread(r, "BES-IPC").apply { isDaemon = true }
+    }
 
     fun isInstalled(): Boolean = runCatching {
         context.packageManager.getPackageInfo(PACKAGE_NAME, 0)
@@ -58,62 +67,80 @@ class BesBatteryClient(private val context: Context) {
         }
 
         runCatching {
-            val uri = Uri.parse("content://$AUTHORITY/devices")
-            if (triggerRefresh) {
-                runCatching {
-                    context.contentResolver.call(uri, METHOD_REFRESH, null, null)
+            withTimeoutOrNull(4_000L) {
+                suspendCancellableCoroutine<BesDevicesSnapshot> { cont ->
+                    val signal = CancellationSignal()
+                    cont.invokeOnCancellation { runCatching { signal.cancel() } }
+                    ipcExecutor.execute {
+                        try {
+                            val uri = Uri.parse("content://$AUTHORITY/devices")
+                            if (triggerRefresh) {
+                                runCatching {
+                                    context.contentResolver.call(uri, METHOD_REFRESH, null, null)
+                                }
+                            }
+
+                            val devices = mutableListOf<BesDeviceBattery>()
+                            var pluginInstalled = false
+                            var paired = false
+                            var paused = false
+                            var sharingEnabled = false
+                            var onlineCount = 0
+
+                            context.contentResolver.query(uri, null, null, null, null, signal)?.use { c ->
+                                c.extras?.let { ex ->
+                                    pluginInstalled = ex.getBoolean("plugin_installed", false)
+                                    paired = ex.getBoolean("paired", false)
+                                    paused = ex.getBoolean("paused", false)
+                                    sharingEnabled = ex.getBoolean("sharing_enabled", false)
+                                    onlineCount = ex.getInt("online_count", 0)
+                                }
+                                while (c.moveToNext()) {
+                                    val peerName = c.getStringOrEmpty("peer_name")
+                                    val name = c.getStringOrEmpty("name").ifBlank { peerName }
+                                    val percent = c.getIntOrDefault("percent", -1)
+                                    if (name.isBlank() || percent !in 0..100) continue
+                                    devices.add(
+                                        BesDeviceBattery(
+                                            peerId = c.getStringOrEmpty("peer_id"),
+                                            peerName = peerName,
+                                            deviceName = name,
+                                            kind = c.getStringOrEmpty("kind"),
+                                            percent = percent,
+                                            charging = c.getIntOrDefault("charging", 0) == 1,
+                                            isSelf = c.getIntOrDefault("is_self", 0) == 1,
+                                            via = c.getStringOrEmpty("peer_via"),
+                                            casePercent = c.getIntOrDefault("case_percent", -1),
+                                            updatedAtMs = c.getLongOrDefault("updated_at", 0L),
+                                        )
+                                    )
+                                }
+                            }
+
+                            val status = when {
+                                !pluginInstalled || !paired -> BesConnectionStatus.SETUP_REQUIRED_IN_BES
+                                paused -> BesConnectionStatus.PAUSED
+                                else -> BesConnectionStatus.CONNECTED
+                            }
+
+                            if (cont.isActive) {
+                                cont.resume(
+                                    BesDevicesSnapshot(
+                                        status = status,
+                                        devices = devices.sortedBy { it.percent },
+                                        onlinePeerCount = onlineCount,
+                                        sharingEnabled = sharingEnabled,
+                                    )
+                                )
+                            }
+                        } catch (e: SecurityException) {
+                            if (cont.isActive) cont.resume(BesDevicesSnapshot(status = BesConnectionStatus.PERMISSION_REQUIRED))
+                        } catch (_: Throwable) {
+                            if (cont.isActive) cont.resume(BesDevicesSnapshot(status = BesConnectionStatus.SETUP_REQUIRED_IN_BES))
+                        }
+                    }
                 }
-            }
-
-            val devices = mutableListOf<BesDeviceBattery>()
-            var pluginInstalled = false
-            var paired = false
-            var paused = false
-            var sharingEnabled = false
-            var onlineCount = 0
-
-            context.contentResolver.query(uri, null, null, null, null)?.use { c ->
-                c.extras?.let { ex ->
-                    pluginInstalled = ex.getBoolean("plugin_installed", false)
-                    paired = ex.getBoolean("paired", false)
-                    paused = ex.getBoolean("paused", false)
-                    sharingEnabled = ex.getBoolean("sharing_enabled", false)
-                    onlineCount = ex.getInt("online_count", 0)
-                }
-                while (c.moveToNext()) {
-                    val peerName = c.getStringOrEmpty("peer_name")
-                    val name = c.getStringOrEmpty("name").ifBlank { peerName }
-                    val percent = c.getIntOrDefault("percent", -1)
-                    if (name.isBlank() || percent !in 0..100) continue
-                    devices.add(
-                        BesDeviceBattery(
-                            peerId = c.getStringOrEmpty("peer_id"),
-                            peerName = peerName,
-                            deviceName = name,
-                            kind = c.getStringOrEmpty("kind"),
-                            percent = percent,
-                            charging = c.getIntOrDefault("charging", 0) == 1,
-                            isSelf = c.getIntOrDefault("is_self", 0) == 1,
-                            via = c.getStringOrEmpty("peer_via"),
-                            casePercent = c.getIntOrDefault("case_percent", -1),
-                            updatedAtMs = c.getLongOrDefault("updated_at", 0L),
-                        )
-                    )
-                }
-            }
-
-            val status = when {
-                !pluginInstalled || !paired -> BesConnectionStatus.SETUP_REQUIRED_IN_BES
-                paused -> BesConnectionStatus.PAUSED
-                else -> BesConnectionStatus.CONNECTED
-            }
-
-            BesDevicesSnapshot(
-                status = status,
-                devices = devices.sortedBy { it.percent },
-                onlinePeerCount = onlineCount,
-                sharingEnabled = sharingEnabled,
-            )
+            } ?: BesDevicesSnapshot(status = BesConnectionStatus.CONNECTED)
         }.getOrElse { err ->
             if (err is SecurityException) {
                 BesDevicesSnapshot(status = BesConnectionStatus.PERMISSION_REQUIRED)

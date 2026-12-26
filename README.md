@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-3.13.0-blueviolet" alt="version"/>
+  <img src="https://img.shields.io/badge/Version-3.14.0-blueviolet" alt="version"/>
   <img src="https://img.shields.io/badge/Platform-Samsung%20One%20UI%207%2B-orange" alt="Platform"/>
   <img src="https://img.shields.io/badge/Android-12%2B-brightgreen" alt="Android 12+"/>
   <img src="https://img.shields.io/badge/AI-AICore%20Gemini%20Nano-blue" alt="AICore Gemini Nano"/>
@@ -25,7 +25,7 @@ This open-source fork of [MukulBolt9/xz](https://github.com/MukulBolt9/xz) (Apac
 
 - **On-Device AI via Android AICore (Gemini Nano)**: All cloud Gemini, WorldNewsAPI, and NewsData API keys have been completely removed. Daily summaries, daily focus goals, and mood recommendations run locally on your device NPU via the **ML Kit GenAI Prompt API** (`com.google.mlkit:genai-prompt`).
 - **Linked to [System Intelligence](https://github.com/Nessuno6/system-intelligence)**: Connects securely to `com.nessuno6.systemintelligence.provider` (guarded by `ACCESS_INDEXED_FILES` and System Intelligence's Zero-Trust Privacy allowlist) to pull your upcoming calendar events, recent 24-hour notifications, and recent files into your private on-device brief — and can also fall back to System Intelligence's local LLM bridge (`run_local_llm`).
-- **Keyless Weather & News**: Weather & AQI from Open-Meteo and localized news from open RSS feeds — zero API keys required.
+- **Keyless Weather & Personalized News Interests**: Weather & AQI from Open-Meteo and localized news from open RSS feeds with a One UI **News interests** page (14 curated topics + custom keyword feeds) — zero API keys required.
 - **On-Device Audio Brief & Routines**: Listen to your personalized daily brief aloud via on-device Android `TextToSpeech`, check your next alarm and bedtime routine, pin quick reminders/tasks, and track Health Connect + hardware step sensor stats privately on-device.
 - **In-App Auto-Updater**: Checks `Nessuno6/NowBrief` GitHub Releases automatically every 24 hours via `WorkManager` (plus manual checks in Settings) and installs updates in-app via `FileProvider`.
 

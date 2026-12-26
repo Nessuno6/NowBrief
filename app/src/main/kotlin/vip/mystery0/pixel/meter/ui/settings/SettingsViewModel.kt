@@ -91,6 +91,27 @@ class SettingsViewModel(
     val healthSourceMode = dataStoreRepo.healthSourceMode
     val enabledBriefCategories = dataStoreRepo.enabledBriefCategories
     val customBriefCards = dataStoreRepo.customBriefCards
+    val newsInterests = dataStoreRepo.newsInterests
+
+    fun toggleNewsInterestTopic(key: String) {
+        viewModelScope.launch { dataStoreRepo.toggleNewsInterestTopic(key) }
+    }
+
+    fun addCustomNewsTopic(topic: String) {
+        viewModelScope.launch { dataStoreRepo.addCustomNewsTopic(topic) }
+    }
+
+    fun removeCustomNewsTopic(topic: String) {
+        viewModelScope.launch { dataStoreRepo.removeCustomNewsTopic(topic) }
+    }
+
+    fun resetNewsInterestsToDefault() {
+        viewModelScope.launch { dataStoreRepo.resetNewsInterestsToDefault() }
+    }
+
+    fun refreshNewsOnly() {
+        viewModelScope.launch { briefRepository.refreshNewsOnly() }
+    }
 
     fun setBriefCategoryEnabled(key: String, enabled: Boolean) {
         viewModelScope.launch { dataStoreRepo.setBriefCategoryEnabled(key, enabled) }

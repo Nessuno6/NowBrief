@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 enum class AiCoreAvailability {
     CHECKING,
@@ -108,7 +109,7 @@ class AiCoreBriefEngine {
                 if (probe == null) {
                     AiCoreStatus(availability = AiCoreAvailability.UNAVAILABLE, label = "AICore unavailable")
                 } else {
-                    when (probe.checkStatus()) {
+                    when (withTimeoutOrNull(5_000L) { probe.checkStatus() }) {
                         FeatureStatus.AVAILABLE -> AiCoreStatus(
                             availability = AiCoreAvailability.READY,
                             label = "Gemini Nano · AICore Ready",
@@ -120,6 +121,10 @@ class AiCoreBriefEngine {
                         FeatureStatus.DOWNLOADING -> AiCoreStatus(
                             availability = AiCoreAvailability.DOWNLOADING,
                             label = "Downloading Gemini Nano…",
+                        )
+                        null -> AiCoreStatus(
+                            availability = AiCoreAvailability.UNAVAILABLE,
+                            label = "AICore busy (timed out)",
                         )
                         else -> AiCoreStatus(
                             availability = AiCoreAvailability.UNAVAILABLE,
@@ -257,7 +262,7 @@ class AiCoreBriefEngine {
             var keepIdleTimer = false
             try {
                 val model = getOrCreateClientLocked()
-                val featureStatus = model.checkStatus()
+                val featureStatus = withTimeoutOrNull(5_000L) { model.checkStatus() }
                 if (featureStatus != FeatureStatus.AVAILABLE) {
                     val state = when (featureStatus) {
                         FeatureStatus.DOWNLOADABLE -> AiCoreStatus(
@@ -296,14 +301,19 @@ class AiCoreBriefEngine {
                     append(prompt.trim())
                 }
 
-                val response = model.generateContent(
-                    generateContentRequest(TextPart(fullPrompt)) {
-                        this.temperature = temperature
-                        this.topK = topK
-                        this.candidateCount = 1
-                        this.maxOutputTokens = maxOutputTokens
-                    },
-                )
+                val response = withTimeoutOrNull(25_000L) {
+                    model.generateContent(
+                        generateContentRequest(TextPart(fullPrompt)) {
+                            this.temperature = temperature
+                            this.topK = topK
+                            this.candidateCount = 1
+                            this.maxOutputTokens = maxOutputTokens
+                        },
+                    )
+                } ?: run {
+                    closeClientLocked("generate timeout")
+                    return@withLock Result.failure(IllegalStateException("AICore generation timed out"))
+                }
 
                 keepIdleTimer = true
                 val rawText = response.candidates.firstOrNull()?.text?.trim().orEmpty()

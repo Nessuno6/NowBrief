@@ -98,6 +98,7 @@ import com.kakao.taxi.ai.BriefAudioPlayer
 import com.kakao.taxi.bes.BesBatteryClient
 import com.kakao.taxi.data.BriefRelevanceEngine
 import com.kakao.taxi.data.model.BriefCategory
+import com.kakao.taxi.data.model.NewsInterestsConfig
 import com.kakao.taxi.data.repository.DataStoreRepository
 import com.kakao.taxi.data.repository.HealthAggregator
 import com.kakao.taxi.data.repository.HealthConnectRepository
@@ -137,6 +138,7 @@ private const val PAGE_WEATHER = 1
 private const val PAGE_NEWS = 2
 private const val PAGE_VITALS = 3
 private const val PAGE_CONTENT_TO_INCLUDE = 4
+private const val PAGE_NEWS_INTERESTS = 5
 
 @Composable
 fun NowBriefRoot(
@@ -164,6 +166,7 @@ fun NowBriefRoot(
     val briefTasks by dataStoreRepo.briefTasks.collectAsState(initial = emptyList())
     val focusCompletedToday by dataStoreRepo.isFocusCompletedToday.collectAsState(initial = false)
     val dailyStepGoal by dataStoreRepo.dailyStepGoal.collectAsState(initial = 8000)
+    val newsInterests by dataStoreRepo.newsInterests.collectAsState(initial = NewsInterestsConfig())
     val speed by viewModel.currentSpeed.collectAsState()
     val speedUnit by viewModel.speedUnit.collectAsState()
     val compactSpeed by viewModel.isCompactSpeedTextEnabled.collectAsState(initial = false)
@@ -177,7 +180,9 @@ fun NowBriefRoot(
     val audioPlayer = remember(context) { BriefAudioPlayer(context) }
     val isAudioPlaying by audioPlayer.isSpeaking.collectAsState()
 
-    var activePage by rememberSaveable { mutableIntStateOf(initialTab.coerceIn(0, 4)) }
+    var activePage by rememberSaveable { mutableIntStateOf(initialTab.coerceIn(0, 5)) }
+    var newsInterestsReturnPage by rememberSaveable { mutableIntStateOf(PAGE_NEWS) }
+    var newsInterestsDirty by rememberSaveable { mutableStateOf(false) }
     var selectedNewsCategory by rememberSaveable { mutableStateOf("All") }
     var showCustomCardsDialog by rememberSaveable { mutableStateOf(false) }
     var showAddTaskDialog by rememberSaveable { mutableStateOf(false) }
@@ -201,10 +206,25 @@ fun NowBriefRoot(
     val newsListState = rememberLazyListState()
     val vitalsListState = rememberLazyListState()
     val contentListState = rememberLazyListState()
+    val newsInterestsListState = rememberLazyListState()
     val hazeState = remember { HazeState() }
 
+    fun leaveNewsInterests(forceRefresh: Boolean = false) {
+        val shouldRefresh = forceRefresh || newsInterestsDirty
+        newsInterestsDirty = false
+        selectedNewsCategory = "All"
+        activePage = newsInterestsReturnPage
+        if (shouldRefresh) {
+            scope.launch { briefRepo.refreshNewsOnly() }
+        }
+    }
+
     BackHandler(enabled = activePage != PAGE_BRIEF) {
-        activePage = PAGE_BRIEF
+        if (activePage == PAGE_NEWS_INTERESTS) {
+            leaveNewsInterests()
+        } else {
+            activePage = PAGE_BRIEF
+        }
     }
 
     val locationLauncher = rememberLauncherForActivityResult(
@@ -537,6 +557,14 @@ fun NowBriefRoot(
                                 onClick = { showCornerMenu = false; activePage = PAGE_CONTENT_TO_INCLUDE },
                             )
                             OneUiPopupMenuRow(
+                                title = "News interests",
+                                onClick = {
+                                    showCornerMenu = false
+                                    newsInterestsReturnPage = PAGE_BRIEF
+                                    activePage = PAGE_NEWS_INTERESTS
+                                },
+                            )
+                            OneUiPopupMenuRow(
                                 title = "Vitals & health",
                                 onClick = { showCornerMenu = false; activePage = PAGE_VITALS },
                             )
@@ -782,8 +810,14 @@ fun NowBriefRoot(
                         }
                     }
                 } else {
-                    val backToBriefAction = OneUiAction(painterResource(R.drawable.nb_ic_back), "Back") { activePage = PAGE_BRIEF }
+                    val backToBriefAction = OneUiAction(painterResource(R.drawable.nb_ic_back), "Back") {
+                        if (activePage == PAGE_NEWS_INTERESTS) leaveNewsInterests() else activePage = PAGE_BRIEF
+                    }
                     val refreshAction = OneUiAction(painterResource(R.drawable.nb_ic_refresh), "Refresh", cardActions.onRefresh)
+                    val newsInterestsAction = OneUiAction(painterResource(R.drawable.oui_tw_ic_ab_edit_mtrl), "News interests") {
+                        newsInterestsReturnPage = PAGE_NEWS
+                        activePage = PAGE_NEWS_INTERESTS
+                    }
                     val vitalsSubtitle = when {
                         samsungHealthStatus.hasPermissions && hcPermissionsGranted -> "Samsung Health · Health Connect"
                         samsungHealthStatus.hasPermissions -> "Samsung Health · Live"
@@ -792,20 +826,26 @@ fun NowBriefRoot(
                     }
                     val (pageTitle, pageSub, pageListState) = when (activePage) {
                         PAGE_WEATHER -> Triple("Weather", liveState.weather.cityName, weatherListState)
-                        PAGE_NEWS -> Triple("Headlines", "${liveState.news.size} keyless RSS stories", newsListState)
+                        PAGE_NEWS -> Triple("Headlines", "${liveState.news.size} stories · ${newsInterests.summaryLabel()}", newsListState)
+                        PAGE_NEWS_INTERESTS -> Triple("News interests", newsInterests.summaryLabel(), newsInterestsListState)
                         PAGE_CONTENT_TO_INCLUDE -> Triple("Content to include", "${enabledCategories.size} of ${BriefCategory.entries.size} enabled", contentListState)
                         else -> Triple("Vitals & health", vitalsSubtitle, vitalsListState)
+                    }
+                    val pageActions = when (activePage) {
+                        PAGE_CONTENT_TO_INCLUDE, PAGE_NEWS_INTERESTS -> emptyList()
+                        PAGE_NEWS -> listOf(newsInterestsAction, refreshAction)
+                        else -> listOf(refreshAction)
                     }
                     OneUiHeroScaffold(
                         title = pageTitle,
                         subtitle = pageSub,
-                        actions = if (activePage == PAGE_CONTENT_TO_INCLUDE) emptyList() else listOf(refreshAction),
+                        actions = pageActions,
                         upIcon = painterResource(R.drawable.nb_ic_chevron_up),
                         hazeState = hazeState,
                         listState = pageListState,
                         backAction = backToBriefAction,
                         transparentBackground = activePage != PAGE_CONTENT_TO_INCLUDE,
-                        compactHeader = activePage == PAGE_VITALS || activePage == PAGE_WEATHER || activePage == PAGE_NEWS,
+                        compactHeader = activePage == PAGE_VITALS || activePage == PAGE_WEATHER || activePage == PAGE_NEWS || activePage == PAGE_NEWS_INTERESTS,
                         maxContentWidth = 680.dp,
                     ) {
                         when (activePage) {
@@ -815,6 +855,26 @@ fun NowBriefRoot(
                                 onToggleCategory = { cat, on -> scope.launch { dataStoreRepo.setBriefCategoryEnabled(cat.key, on) } },
                                 onOpenCustomCards = { showCustomCardsDialog = true },
                             )
+                            PAGE_NEWS_INTERESTS -> newsInterestsContent(
+                                config = newsInterests,
+                                onToggleTopic = { topic ->
+                                    newsInterestsDirty = true
+                                    scope.launch { dataStoreRepo.toggleNewsInterestTopic(topic.key) }
+                                },
+                                onAddCustomTopic = { topic ->
+                                    newsInterestsDirty = true
+                                    scope.launch { dataStoreRepo.addCustomNewsTopic(topic) }
+                                },
+                                onRemoveCustomTopic = { topic ->
+                                    newsInterestsDirty = true
+                                    scope.launch { dataStoreRepo.removeCustomNewsTopic(topic) }
+                                },
+                                onResetDefaults = {
+                                    newsInterestsDirty = true
+                                    scope.launch { dataStoreRepo.resetNewsInterestsToDefault() }
+                                },
+                                onApplyAndRefresh = { leaveNewsInterests(forceRefresh = true) },
+                            )
                             PAGE_WEATHER -> weatherTabContent(
                                 weather = liveState.weather,
                                 weatherSummary = liveState.summary.weatherSummary,
@@ -823,8 +883,13 @@ fun NowBriefRoot(
                             )
                             PAGE_NEWS -> newsTabContent(
                                 articles = liveState.news,
+                                interests = newsInterests,
                                 selectedCategory = selectedNewsCategory,
                                 onSelectCategory = { selectedNewsCategory = it },
+                                onOpenInterests = {
+                                    newsInterestsReturnPage = PAGE_NEWS
+                                    activePage = PAGE_NEWS_INTERESTS
+                                },
                                 isWide = isTablet,
                                 onOpenArticle = cardActions.onOpenArticle,
                                 onRefresh = cardActions.onRefresh,

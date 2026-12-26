@@ -44,9 +44,11 @@ import com.kakao.taxi.ai.AiCoreAvailability
 import com.kakao.taxi.bes.BesBatteryClient
 import com.kakao.taxi.data.model.BesConnectionStatus
 import com.kakao.taxi.data.model.BriefCategory
+import com.kakao.taxi.data.model.NewsInterestsConfig
 import com.kakao.taxi.data.model.SiConnectionStatus
 import com.kakao.taxi.ui.CustomCardsManagerDialog
 import com.kakao.taxi.ui.contentToIncludeList
+import com.kakao.taxi.ui.newsInterestsContent
 import com.kakao.taxi.oneui.OneUi
 import com.kakao.taxi.oneui.OneUiAction
 import com.kakao.taxi.oneui.OneUiCapsuleButton
@@ -118,13 +120,20 @@ private fun OneUiSettingsScreen(
     val healthSourceMode by viewModel.healthSourceMode.collectAsState(initial = "auto")
     val enabledCategories by viewModel.enabledBriefCategories.collectAsState(initial = BriefCategory.defaultEnabledKeys)
     val customCards by viewModel.customBriefCards.collectAsState(initial = emptyList())
+    val newsInterests by viewModel.newsInterests.collectAsState(initial = NewsInterestsConfig())
 
     var showHealthPicker by remember { mutableStateOf(false) }
     var showContentToInclude by remember { mutableStateOf(false) }
+    var showNewsInterests by remember { mutableStateOf(false) }
     var showCustomCardsDialog by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = showContentToInclude) {
-        showContentToInclude = false
+    BackHandler(enabled = showContentToInclude || showNewsInterests) {
+        if (showNewsInterests) {
+            showNewsInterests = false
+            viewModel.refreshNewsOnly()
+        } else {
+            showContentToInclude = false
+        }
     }
 
     val siPermissionLauncher = rememberLauncherForActivityResult(
@@ -143,6 +152,33 @@ private fun OneUiSettingsScreen(
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
+    }
+
+    if (showNewsInterests) {
+        OneUiHeroScaffold(
+            title = "News interests",
+            subtitle = newsInterests.summaryLabel(),
+            actions = emptyList(),
+            upIcon = painterResource(R.drawable.nb_ic_chevron_up),
+            backAction = OneUiAction(painterResource(R.drawable.nb_ic_back), "Back") {
+                showNewsInterests = false
+                viewModel.refreshNewsOnly()
+            },
+            maxContentWidth = 680.dp,
+        ) {
+            newsInterestsContent(
+                config = newsInterests,
+                onToggleTopic = { viewModel.toggleNewsInterestTopic(it.key) },
+                onAddCustomTopic = viewModel::addCustomNewsTopic,
+                onRemoveCustomTopic = viewModel::removeCustomNewsTopic,
+                onResetDefaults = viewModel::resetNewsInterestsToDefault,
+                onApplyAndRefresh = {
+                    showNewsInterests = false
+                    viewModel.refreshNewsOnly()
+                },
+            )
+        }
+        return
     }
 
     if (showContentToInclude) {
@@ -188,8 +224,15 @@ private fun OneUiSettingsScreen(
                     value = "${enabledCategories.size} of ${BriefCategory.entries.size} categories enabled",
                     summary = "Choose Health, Weather, Travel, Events, Routines, Messages, Gallery stories, News, YouTube, Nano Banana & Custom cards",
                     leadingIcon = painterResource(R.drawable.oui_ic_quick_settings),
-                    showDivider = false,
                     onClick = { showContentToInclude = true },
+                )
+                OneUiListRow(
+                    title = "News interests",
+                    value = newsInterests.summaryLabel(),
+                    summary = "Follow built-in news topics and custom keywords in Headlines & Now brief",
+                    leadingIcon = painterResource(R.drawable.oui_ic_news),
+                    showDivider = false,
+                    onClick = { showNewsInterests = true },
                 )
             }
         }
