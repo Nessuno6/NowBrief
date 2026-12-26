@@ -21,7 +21,6 @@ import com.kakao.taxi.data.repository.HealthAggregator
 import com.kakao.taxi.data.repository.HealthConnectRepository
 import com.kakao.taxi.data.repository.NowBriefRepository
 import com.kakao.taxi.data.repository.SamsungHealthDataRepository
-import com.kakao.taxi.media.MediaAccountsManager
 import com.kakao.taxi.oneui.OneUiTheme
 import com.kakao.taxi.si.SystemIntelligenceClient
 import com.kakao.taxi.ui.MainViewModel
@@ -37,7 +36,6 @@ class MainActivity : ComponentActivity() {
     private val dataStoreRepository: DataStoreRepository by inject()
     private val siClient: SystemIntelligenceClient by inject()
     private val besClient: BesBatteryClient by inject()
-    private val mediaAccountsManager: MediaAccountsManager by inject()
 
     private var requestedTab by mutableIntStateOf(0)
 
@@ -64,7 +62,6 @@ class MainActivity : ComponentActivity() {
                     dataStoreRepo = dataStoreRepository,
                     siClient = siClient,
                     besClient = besClient,
-                    mediaAccountsManager = mediaAccountsManager,
                     initialTab = requestedTab,
                     onDismissTabletSheet = { finish() },
                 )

@@ -36,7 +36,6 @@ import com.kakao.taxi.data.model.SystemIntelligenceSnapshot
 import com.kakao.taxi.data.model.WeatherData
 import com.kakao.taxi.data.model.WearableBatteryItem
 import com.kakao.taxi.data.model.YouTubePick
-import com.kakao.taxi.media.MediaAccountsManager
 import com.kakao.taxi.si.SystemIntelligenceClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -58,7 +57,6 @@ class BriefTelemetryCollector(
     private val siClient: SystemIntelligenceClient,
     private val besClient: BesBatteryClient,
     private val dataStore: DataStoreRepository,
-    private val mediaAccounts: MediaAccountsManager,
 ) {
     suspend fun collect(
         siSnap: SystemIntelligenceSnapshot,
@@ -452,8 +450,8 @@ class BriefTelemetryCollector(
     }
 
     private suspend fun buildYouTubePicks(hour: Int, weather: WeatherData, siSnap: SystemIntelligenceSnapshot): List<YouTubePick> {
-        // 1. Primary: real latest uploads from user's connected YouTube subscriptions / followed channels
-        val personalized = runCatching { mediaAccounts.fetchPersonalizedYouTubePicks(maxResults = 3) }
+        // 1. Primary: real latest uploads from System Intelligence's connected YouTube subscriptions / followed channels
+        val personalized = runCatching { siClient.fetchPersonalizedYouTubePicks(limit = 3) }
             .getOrDefault(emptyList())
         if (personalized.isNotEmpty()) {
             return personalized

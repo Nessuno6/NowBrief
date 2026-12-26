@@ -9,16 +9,28 @@ import android.os.Bundle
 import android.os.CancellationSignal
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.kakao.taxi.data.model.MusicRecommendation
 import com.kakao.taxi.data.model.SiConnectionStatus
 import com.kakao.taxi.data.model.SiContextItem
 import com.kakao.taxi.data.model.SiStats
 import com.kakao.taxi.data.model.SystemIntelligenceSnapshot
+import com.kakao.taxi.data.model.YouTubePick
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.concurrent.Executors
 import kotlin.coroutines.resume
+
+data class SiMediaAccountsStatus(
+    val spotifySignedIn: Boolean = false,
+    val spotifyPersonalized: Boolean = false,
+    val youtubeSignedIn: Boolean = false,
+    val youtubePersonalized: Boolean = false,
+    val summary: String = "Managed in System Intelligence",
+)
 
 /**
  * Client bridge into the user's System Intelligence app (`com.nessuno6.systemintelligence`).
@@ -51,6 +63,20 @@ class SystemIntelligenceClient(private val context: Context) {
         context.startActivity(intent)
         true
     }.getOrDefault(false)
+
+    /** Deep-links directly into System Intelligence → Settings → Connected accounts (YouTube & Spotify). */
+    fun openConnectedAccountsInSi(): Boolean {
+        val deepLink = runCatching {
+            val intent = Intent(ACTION_OPEN_AI_SETTINGS).apply {
+                setPackage(PACKAGE_NAME)
+                putExtra("section", "accounts")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+        return if (deepLink) true else openSystemIntelligenceApp()
+    }
 
     private suspend fun <T> runTimedIpc(
         timeoutMs: Long,
@@ -246,6 +272,104 @@ class SystemIntelligenceClient(private val context: Context) {
             }
         }
 
+    suspend fun fetchMediaAccountsStatus(): SiMediaAccountsStatus = withContext(Dispatchers.IO) {
+        if (!isInstalled()) {
+            return@withContext SiMediaAccountsStatus(summary = "Install System Intelligence to connect accounts")
+        }
+        if (!hasRuntimePermission()) {
+            return@withContext SiMediaAccountsStatus(summary = "Grant System Intelligence access to sync accounts")
+        }
+        runCatching {
+            runTimedIpc(IPC_TIMEOUT_MS) {
+                val b = context.contentResolver.call(
+                    Uri.parse("content://$AUTHORITY"),
+                    METHOD_MEDIA_ACCOUNTS_STATUS,
+                    null,
+                    null,
+                ) ?: return@runTimedIpc null
+                SiMediaAccountsStatus(
+                    spotifySignedIn = b.getBoolean("spotify_signed_in", false),
+                    spotifyPersonalized = b.getBoolean("spotify_personalized", false),
+                    youtubeSignedIn = b.getBoolean("youtube_signed_in", false),
+                    youtubePersonalized = b.getBoolean("youtube_personalized", false),
+                    summary = b.getString("summary").orEmpty().ifBlank { "Managed in System Intelligence" },
+                )
+            }
+        }.getOrNull() ?: SiMediaAccountsStatus(summary = "Approve NowBrief in System Intelligence")
+    }
+
+    suspend fun fetchPersonalizedSpotifyPick(hour: Int): MusicRecommendation? = withContext(Dispatchers.IO) {
+        if (!isInstalled() || !hasRuntimePermission()) return@withContext null
+        runCatching {
+            val extras = Bundle().apply { putInt("hour", hour) }
+            runTimedIpc(MEDIA_IPC_TIMEOUT_MS) {
+                val b = context.contentResolver.call(
+                    Uri.parse("content://$AUTHORITY"),
+                    METHOD_GET_SPOTIFY_PICK,
+                    null,
+                    extras,
+                ) ?: return@runTimedIpc null
+                if (!b.getBoolean("ok", false)) return@runTimedIpc null
+                val raw = b.getString("json").orEmpty()
+                if (raw.isBlank()) return@runTimedIpc null
+                val o = JSONObject(raw)
+                val title = o.optString("title", "").trim().ifBlank { return@runTimedIpc null }
+                MusicRecommendation(
+                    title = title,
+                    artist = o.optString("artist", "Spotify").ifBlank { "Spotify" },
+                    mood = o.optString("mood", "For you"),
+                    thumbnailUrl = o.optString("thumbnail_url", "").takeIf { it.startsWith("http") },
+                    reason = o.optString("reason", "From System Intelligence"),
+                    spotifyUri = o.optString("spotify_uri", ""),
+                    spotifyWebUrl = o.optString("spotify_web_url", ""),
+                    isPersonalized = true,
+                    sourceLabel = o.optString("source_label", "Your Spotify").ifBlank { "Your Spotify" },
+                )
+            }
+        }.getOrNull()
+    }
+
+    suspend fun fetchPersonalizedYouTubePicks(limit: Int = 3): List<YouTubePick> = withContext(Dispatchers.IO) {
+        if (!isInstalled() || !hasRuntimePermission()) return@withContext emptyList()
+        runCatching {
+            val extras = Bundle().apply { putInt("limit", limit.coerceIn(1, 6)) }
+            runTimedIpc(MEDIA_IPC_TIMEOUT_MS) {
+                val b = context.contentResolver.call(
+                    Uri.parse("content://$AUTHORITY"),
+                    METHOD_GET_YOUTUBE_PICKS,
+                    null,
+                    extras,
+                ) ?: return@runTimedIpc emptyList()
+                val raw = b.getString("json").orEmpty()
+                if (raw.isBlank()) return@runTimedIpc emptyList()
+                val arr = JSONArray(raw)
+                val out = mutableListOf<YouTubePick>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val title = o.optString("title", "").trim().ifBlank { continue }
+                    val channel = o.optString("channel", "YouTube").trim()
+                    val videoId = o.optString("video_id", "").trim()
+                    val videoUrl = o.optString("video_url", "").trim()
+                    val thumb = o.optString("thumbnail_url", "").takeIf { it.startsWith("http") }
+                    val pub = o.optString("published_at", "").trim()
+                    out.add(
+                        YouTubePick(
+                            title = title,
+                            channel = channel,
+                            query = "$title $channel",
+                            videoId = videoId,
+                            videoUrl = videoUrl,
+                            thumbnailUrl = thumb,
+                            publishedAt = pub,
+                            isPersonalized = true,
+                        )
+                    )
+                }
+                out
+            } ?: emptyList()
+        }.getOrDefault(emptyList())
+    }
+
     private suspend fun queryItemsByType(type: String, limit: Int): List<SiContextItem> {
         val uri = Uri.parse("content://$AUTHORITY/items").buildUpon()
             .appendQueryParameter("type", type)
@@ -298,12 +422,17 @@ class SystemIntelligenceClient(private val context: Context) {
     companion object {
         private const val TAG = "SystemIntelligenceClient"
         private const val IPC_TIMEOUT_MS = 3_000L
+        private const val MEDIA_IPC_TIMEOUT_MS = 7_500L
         private const val LLM_IPC_TIMEOUT_MS = 20_000L
         const val PACKAGE_NAME = "com.nessuno6.systemintelligence"
         const val AUTHORITY = "com.nessuno6.systemintelligence.provider"
+        const val ACTION_OPEN_AI_SETTINGS = "com.nessuno6.systemintelligence.ACTION_OPEN_AI_SETTINGS"
         const val PERMISSION_ACCESS_INDEXED_FILES =
             "com.nessuno6.systemintelligence.permission.ACCESS_INDEXED_FILES"
         const val METHOD_LOCAL_LLM_STATUS = "local_llm_status"
         const val METHOD_RUN_LOCAL_LLM = "run_local_llm"
+        const val METHOD_MEDIA_ACCOUNTS_STATUS = "media_accounts_status"
+        const val METHOD_GET_SPOTIFY_PICK = "get_spotify_pick"
+        const val METHOD_GET_YOUTUBE_PICKS = "get_youtube_picks"
     }
 }

@@ -98,9 +98,7 @@ import com.kakao.taxi.ai.BriefAudioPlayer
 import com.kakao.taxi.bes.BesBatteryClient
 import com.kakao.taxi.data.BriefRelevanceEngine
 import com.kakao.taxi.data.model.BriefCategory
-import com.kakao.taxi.data.model.MediaAccountsState
 import com.kakao.taxi.data.model.NewsInterestsConfig
-import com.kakao.taxi.media.MediaAccountsManager
 import com.kakao.taxi.data.repository.DataStoreRepository
 import com.kakao.taxi.data.repository.HealthAggregator
 import com.kakao.taxi.data.repository.HealthConnectRepository
@@ -141,7 +139,6 @@ private const val PAGE_NEWS = 2
 private const val PAGE_VITALS = 3
 private const val PAGE_CONTENT_TO_INCLUDE = 4
 private const val PAGE_NEWS_INTERESTS = 5
-private const val PAGE_MEDIA_ACCOUNTS = 6
 
 @Composable
 fun NowBriefRoot(
@@ -153,7 +150,6 @@ fun NowBriefRoot(
     dataStoreRepo: DataStoreRepository,
     siClient: SystemIntelligenceClient,
     besClient: BesBatteryClient,
-    mediaAccountsManager: MediaAccountsManager,
     initialTab: Int = 0,
     onDismissTabletSheet: () -> Unit = {},
 ) {
@@ -171,9 +167,6 @@ fun NowBriefRoot(
     val focusCompletedToday by dataStoreRepo.isFocusCompletedToday.collectAsState(initial = false)
     val dailyStepGoal by dataStoreRepo.dailyStepGoal.collectAsState(initial = 8000)
     val newsInterests by dataStoreRepo.newsInterests.collectAsState(initial = NewsInterestsConfig())
-    val mediaAccounts by dataStoreRepo.mediaAccounts.collectAsState(initial = MediaAccountsState())
-    val mediaAuthBanner by mediaAccountsManager.lastAuthMessage.collectAsState()
-    val appSigningSha1 = remember(mediaAccountsManager) { mediaAccountsManager.getAppSigningSha1() }
     val speed by viewModel.currentSpeed.collectAsState()
     val speedUnit by viewModel.speedUnit.collectAsState()
     val compactSpeed by viewModel.isCompactSpeedTextEnabled.collectAsState(initial = false)
@@ -187,14 +180,12 @@ fun NowBriefRoot(
     val audioPlayer = remember(context) { BriefAudioPlayer(context) }
     val isAudioPlaying by audioPlayer.isSpeaking.collectAsState()
 
-    var activePage by rememberSaveable { mutableIntStateOf(initialTab.coerceIn(0, 6)) }
+    var activePage by rememberSaveable { mutableIntStateOf(initialTab.coerceIn(0, 5)) }
     LaunchedEffect(initialTab) {
-        if (initialTab in 0..6) activePage = initialTab
+        if (initialTab in 0..5) activePage = initialTab
     }
     var newsInterestsReturnPage by rememberSaveable { mutableIntStateOf(PAGE_NEWS) }
     var newsInterestsDirty by rememberSaveable { mutableStateOf(false) }
-    var mediaAccountsDirty by rememberSaveable { mutableStateOf(false) }
-    var isResolvingYouTubeChannel by remember { mutableStateOf(false) }
     var selectedNewsCategory by rememberSaveable { mutableStateOf("All") }
     var showCustomCardsDialog by rememberSaveable { mutableStateOf(false) }
     var showAddTaskDialog by rememberSaveable { mutableStateOf(false) }
@@ -219,8 +210,13 @@ fun NowBriefRoot(
     val vitalsListState = rememberLazyListState()
     val contentListState = rememberLazyListState()
     val newsInterestsListState = rememberLazyListState()
-    val mediaAccountsListState = rememberLazyListState()
     val hazeState = remember { HazeState() }
+
+    fun openConnectedAccountsInSi() {
+        if (!siClient.openConnectedAccountsInSi()) {
+            Toast.makeText(context, "Install System Intelligence to connect YouTube & Spotify", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     fun leaveNewsInterests(forceRefresh: Boolean = false) {
         val shouldRefresh = forceRefresh || newsInterestsDirty
@@ -232,21 +228,11 @@ fun NowBriefRoot(
         }
     }
 
-    fun leaveMediaAccounts(forceRefresh: Boolean = false) {
-        val shouldRefresh = forceRefresh || mediaAccountsDirty
-        mediaAccountsDirty = false
-        mediaAccountsManager.clearAuthMessage()
-        activePage = PAGE_BRIEF
-        if (shouldRefresh) {
-            scope.launch { briefRepo.refreshMediaOnly() }
-        }
-    }
-
     BackHandler(enabled = activePage != PAGE_BRIEF) {
-        when (activePage) {
-            PAGE_NEWS_INTERESTS -> leaveNewsInterests()
-            PAGE_MEDIA_ACCOUNTS -> leaveMediaAccounts()
-            else -> activePage = PAGE_BRIEF
+        if (activePage == PAGE_NEWS_INTERESTS) {
+            leaveNewsInterests()
+        } else {
+            activePage = PAGE_BRIEF
         }
     }
 
@@ -324,6 +310,7 @@ fun NowBriefRoot(
                         waterCups = dataStoreRepo.loadWaterCups()
                         briefRepo.refreshAiCoreStatus()
                         briefRepo.refreshSystemIntelligenceOnly()
+                        briefRepo.refreshMediaOnly()
                         hcPermissionsGranted = healthRepo.hasPermissions()
                         healthAggregator.getBestHealthSnapshot()
                         healthDiagnostics = healthAggregator.diagnostics()
@@ -514,9 +501,7 @@ fun NowBriefRoot(
         onOpenSpotify = { music ->
             launchSpotifyDirectly(context, music)
         },
-        onOpenMediaAccounts = {
-            activePage = PAGE_MEDIA_ACCOUNTS
-        },
+        onOpenMediaAccounts = ::openConnectedAccountsInSi,
         onOpenCustomAction = { url ->
             launchCustomActionDirectly(context, url)
         },
@@ -597,7 +582,7 @@ fun NowBriefRoot(
                                 title = "YouTube & Spotify",
                                 onClick = {
                                     showCornerMenu = false
-                                    activePage = PAGE_MEDIA_ACCOUNTS
+                                    openConnectedAccountsInSi()
                                 },
                             )
                             OneUiPopupMenuRow(
@@ -847,11 +832,7 @@ fun NowBriefRoot(
                     }
                 } else {
                     val backToBriefAction = OneUiAction(painterResource(R.drawable.nb_ic_back), "Back") {
-                        when (activePage) {
-                            PAGE_NEWS_INTERESTS -> leaveNewsInterests()
-                            PAGE_MEDIA_ACCOUNTS -> leaveMediaAccounts()
-                            else -> activePage = PAGE_BRIEF
-                        }
+                        if (activePage == PAGE_NEWS_INTERESTS) leaveNewsInterests() else activePage = PAGE_BRIEF
                     }
                     val refreshAction = OneUiAction(painterResource(R.drawable.nb_ic_refresh), "Refresh", cardActions.onRefresh)
                     val newsInterestsAction = OneUiAction(painterResource(R.drawable.oui_tw_ic_ab_edit_mtrl), "News interests") {
@@ -868,12 +849,11 @@ fun NowBriefRoot(
                         PAGE_WEATHER -> Triple("Weather", liveState.weather.cityName, weatherListState)
                         PAGE_NEWS -> Triple("Headlines", "${liveState.news.size} stories · ${newsInterests.summaryLabel()}", newsListState)
                         PAGE_NEWS_INTERESTS -> Triple("News interests", newsInterests.summaryLabel(), newsInterestsListState)
-                        PAGE_MEDIA_ACCOUNTS -> Triple("YouTube & Spotify", mediaAccounts.settingsSummary(), mediaAccountsListState)
                         PAGE_CONTENT_TO_INCLUDE -> Triple("Content to include", "${enabledCategories.size} of ${BriefCategory.entries.size} enabled", contentListState)
                         else -> Triple("Vitals & health", vitalsSubtitle, vitalsListState)
                     }
                     val pageActions = when (activePage) {
-                        PAGE_CONTENT_TO_INCLUDE, PAGE_NEWS_INTERESTS, PAGE_MEDIA_ACCOUNTS -> emptyList()
+                        PAGE_CONTENT_TO_INCLUDE, PAGE_NEWS_INTERESTS -> emptyList()
                         PAGE_NEWS -> listOf(newsInterestsAction, refreshAction)
                         else -> listOf(refreshAction)
                     }
@@ -886,7 +866,7 @@ fun NowBriefRoot(
                         listState = pageListState,
                         backAction = backToBriefAction,
                         transparentBackground = activePage != PAGE_CONTENT_TO_INCLUDE,
-                        compactHeader = activePage == PAGE_VITALS || activePage == PAGE_WEATHER || activePage == PAGE_NEWS || activePage == PAGE_NEWS_INTERESTS || activePage == PAGE_MEDIA_ACCOUNTS,
+                        compactHeader = activePage == PAGE_VITALS || activePage == PAGE_WEATHER || activePage == PAGE_NEWS || activePage == PAGE_NEWS_INTERESTS,
                         maxContentWidth = 680.dp,
                     ) {
                         when (activePage) {
@@ -895,84 +875,6 @@ fun NowBriefRoot(
                                 customCards = customCards,
                                 onToggleCategory = { cat, on -> scope.launch { dataStoreRepo.setBriefCategoryEnabled(cat.key, on) } },
                                 onOpenCustomCards = { showCustomCardsDialog = true },
-                            )
-                            PAGE_MEDIA_ACCOUNTS -> mediaAccountsContent(
-                                state = mediaAccounts,
-                                appSha1 = appSigningSha1,
-                                isResolvingChannel = isResolvingYouTubeChannel,
-                                statusBanner = mediaAuthBanner,
-                                onSaveSpotifyClientId = { id -> scope.launch { dataStoreRepo.setSpotifyClientId(id) } },
-                                onSignInSpotify = { id ->
-                                    scope.launch { dataStoreRepo.setSpotifyClientId(id) }
-                                    mediaAccountsManager.startSpotifyLogin(context, id).onFailure {
-                                        Toast.makeText(context, it.message ?: "Unable to start Spotify login", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                onSignOutSpotify = {
-                                    mediaAccountsDirty = true
-                                    scope.launch { dataStoreRepo.disconnectSpotify() }
-                                },
-                                onAddSpotifyArtist = { artist ->
-                                    mediaAccountsDirty = true
-                                    scope.launch { dataStoreRepo.addSpotifyFavoriteArtist(artist) }
-                                },
-                                onRemoveSpotifyArtist = { artist ->
-                                    mediaAccountsDirty = true
-                                    scope.launch { dataStoreRepo.removeSpotifyFavoriteArtist(artist) }
-                                },
-                                onAddSpotifyPlaylist = { url ->
-                                    mediaAccountsDirty = true
-                                    scope.launch { dataStoreRepo.addSpotifyFavoritePlaylist(url) }
-                                },
-                                onRemoveSpotifyPlaylist = { url ->
-                                    mediaAccountsDirty = true
-                                    scope.launch { dataStoreRepo.removeSpotifyFavoritePlaylist(url) }
-                                },
-                                onSaveYouTubeClientId = { id -> scope.launch { dataStoreRepo.setYouTubeClientId(id) } },
-                                onSignInYouTube = { id ->
-                                    scope.launch { dataStoreRepo.setYouTubeClientId(id) }
-                                    mediaAccountsManager.startYouTubeLogin(context, id).onFailure {
-                                        Toast.makeText(context, it.message ?: "Unable to start YouTube login", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                onSyncYouTubeSubscriptions = {
-                                    scope.launch {
-                                        mediaAccountsManager.syncYouTubeSubscriptions()
-                                            .onSuccess { count ->
-                                                mediaAccountsDirty = true
-                                                Toast.makeText(context, "Synced $count YouTube subscriptions", Toast.LENGTH_SHORT).show()
-                                            }
-                                            .onFailure {
-                                                Toast.makeText(context, it.message ?: "Sync failed", Toast.LENGTH_SHORT).show()
-                                            }
-                                    }
-                                },
-                                onSignOutYouTube = {
-                                    mediaAccountsDirty = true
-                                    scope.launch { dataStoreRepo.disconnectYouTube() }
-                                },
-                                onAddYouTubeChannel = { raw ->
-                                    scope.launch {
-                                        isResolvingYouTubeChannel = true
-                                        try {
-                                            mediaAccountsManager.resolveAndAddYouTubeChannel(raw)
-                                                .onSuccess { ch ->
-                                                    mediaAccountsDirty = true
-                                                    Toast.makeText(context, "Following ${ch.title}", Toast.LENGTH_SHORT).show()
-                                                }
-                                                .onFailure {
-                                                    Toast.makeText(context, it.message ?: "Could not find YouTube channel", Toast.LENGTH_SHORT).show()
-                                                }
-                                        } finally {
-                                            isResolvingYouTubeChannel = false
-                                        }
-                                    }
-                                },
-                                onRemoveYouTubeChannel = { chId ->
-                                    mediaAccountsDirty = true
-                                    scope.launch { dataStoreRepo.removeYouTubeChannel(chId) }
-                                },
-                                onApplyAndRefresh = { leaveMediaAccounts(forceRefresh = true) },
                             )
                             PAGE_NEWS_INTERESTS -> newsInterestsContent(
                                 config = newsInterests,

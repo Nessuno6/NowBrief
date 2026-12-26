@@ -27,7 +27,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,14 +45,11 @@ import com.kakao.taxi.ai.AiCoreAvailability
 import com.kakao.taxi.bes.BesBatteryClient
 import com.kakao.taxi.data.model.BesConnectionStatus
 import com.kakao.taxi.data.model.BriefCategory
-import com.kakao.taxi.data.model.MediaAccountsState
 import com.kakao.taxi.data.model.NewsInterestsConfig
 import com.kakao.taxi.data.model.SiConnectionStatus
 import com.kakao.taxi.ui.CustomCardsManagerDialog
 import com.kakao.taxi.ui.contentToIncludeList
-import com.kakao.taxi.ui.mediaAccountsContent
 import com.kakao.taxi.ui.newsInterestsContent
-import kotlinx.coroutines.launch
 import com.kakao.taxi.oneui.OneUi
 import com.kakao.taxi.oneui.OneUiAction
 import com.kakao.taxi.oneui.OneUiCapsuleButton
@@ -126,29 +122,19 @@ private fun OneUiSettingsScreen(
     val enabledCategories by viewModel.enabledBriefCategories.collectAsState(initial = BriefCategory.defaultEnabledKeys)
     val customCards by viewModel.customBriefCards.collectAsState(initial = emptyList())
     val newsInterests by viewModel.newsInterests.collectAsState(initial = NewsInterestsConfig())
-    val mediaAccounts by viewModel.mediaAccounts.collectAsState(initial = MediaAccountsState())
-    val mediaAuthBanner by viewModel.mediaAccountsManager.lastAuthMessage.collectAsState()
-    val appSha1 = remember(viewModel) { viewModel.mediaAccountsManager.getAppSigningSha1() }
-    val scope = rememberCoroutineScope()
+    val siMediaStatus by viewModel.siMediaStatus.collectAsState()
 
     var showHealthPicker by remember { mutableStateOf(false) }
     var showContentToInclude by remember { mutableStateOf(false) }
     var showNewsInterests by remember { mutableStateOf(false) }
-    var showMediaAccounts by remember { mutableStateOf(false) }
-    var isResolvingChannel by remember { mutableStateOf(false) }
     var showCustomCardsDialog by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = showContentToInclude || showNewsInterests || showMediaAccounts) {
-        when {
-            showMediaAccounts -> {
-                showMediaAccounts = false
-                viewModel.refreshMediaOnly()
-            }
-            showNewsInterests -> {
-                showNewsInterests = false
-                viewModel.refreshNewsOnly()
-            }
-            else -> showContentToInclude = false
+    BackHandler(enabled = showContentToInclude || showNewsInterests) {
+        if (showNewsInterests) {
+            showNewsInterests = false
+            viewModel.refreshNewsOnly()
+        } else {
+            showContentToInclude = false
         }
     }
 
@@ -168,76 +154,6 @@ private fun OneUiSettingsScreen(
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
-    }
-
-    if (showMediaAccounts) {
-        OneUiHeroScaffold(
-            title = "YouTube & Spotify",
-            subtitle = mediaAccounts.settingsSummary(),
-            actions = emptyList(),
-            upIcon = painterResource(R.drawable.nb_ic_chevron_up),
-            backAction = OneUiAction(painterResource(R.drawable.nb_ic_back), "Back") {
-                showMediaAccounts = false
-                viewModel.refreshMediaOnly()
-            },
-            maxContentWidth = 680.dp,
-        ) {
-            mediaAccountsContent(
-                state = mediaAccounts,
-                appSha1 = appSha1,
-                isResolvingChannel = isResolvingChannel,
-                statusBanner = mediaAuthBanner,
-                onSaveSpotifyClientId = viewModel::setSpotifyClientId,
-                onSignInSpotify = { id ->
-                    viewModel.setSpotifyClientId(id)
-                    viewModel.mediaAccountsManager.startSpotifyLogin(context, id).onFailure {
-                        Toast.makeText(context, it.message ?: "Unable to start Spotify login", Toast.LENGTH_SHORT).show()
-                    }
-                },
-                onSignOutSpotify = viewModel::disconnectSpotify,
-                onAddSpotifyArtist = viewModel::addSpotifyFavoriteArtist,
-                onRemoveSpotifyArtist = viewModel::removeSpotifyFavoriteArtist,
-                onAddSpotifyPlaylist = viewModel::addSpotifyFavoritePlaylist,
-                onRemoveSpotifyPlaylist = viewModel::removeSpotifyFavoritePlaylist,
-                onSaveYouTubeClientId = viewModel::setYouTubeClientId,
-                onSignInYouTube = { id ->
-                    viewModel.setYouTubeClientId(id)
-                    viewModel.mediaAccountsManager.startYouTubeLogin(context, id).onFailure {
-                        Toast.makeText(context, it.message ?: "Unable to start YouTube login", Toast.LENGTH_SHORT).show()
-                    }
-                },
-                onSyncYouTubeSubscriptions = {
-                    scope.launch {
-                        viewModel.mediaAccountsManager.syncYouTubeSubscriptions()
-                            .onSuccess { count ->
-                                Toast.makeText(context, "Synced $count YouTube subscriptions", Toast.LENGTH_SHORT).show()
-                            }
-                            .onFailure {
-                                Toast.makeText(context, it.message ?: "Sync failed", Toast.LENGTH_SHORT).show()
-                            }
-                    }
-                },
-                onSignOutYouTube = viewModel::disconnectYouTube,
-                onAddYouTubeChannel = { raw ->
-                    scope.launch {
-                        isResolvingChannel = true
-                        try {
-                            viewModel.mediaAccountsManager.resolveAndAddYouTubeChannel(raw)
-                                .onSuccess { ch -> Toast.makeText(context, "Following ${ch.title}", Toast.LENGTH_SHORT).show() }
-                                .onFailure { Toast.makeText(context, it.message ?: "Could not find channel", Toast.LENGTH_SHORT).show() }
-                        } finally {
-                            isResolvingChannel = false
-                        }
-                    }
-                },
-                onRemoveYouTubeChannel = viewModel::removeYouTubeChannel,
-                onApplyAndRefresh = {
-                    showMediaAccounts = false
-                    viewModel.refreshMediaOnly()
-                },
-            )
-        }
-        return
     }
 
     if (showNewsInterests) {
@@ -321,11 +237,15 @@ private fun OneUiSettingsScreen(
                 )
                 OneUiListRow(
                     title = "YouTube & Spotify",
-                    value = mediaAccounts.settingsSummary(),
-                    summary = "Sign in via OAuth PKCE or add favorite artists, playlists & YouTube @channels",
+                    value = siMediaStatus.summary,
+                    summary = "Managed centrally in System Intelligence → Connected accounts",
                     leadingIcon = painterResource(R.drawable.oui_ic_audio_media_note),
                     showDivider = false,
-                    onClick = { showMediaAccounts = true },
+                    onClick = {
+                        if (!viewModel.openConnectedAccountsInSi()) {
+                            Toast.makeText(context, "Install System Intelligence to connect accounts", Toast.LENGTH_SHORT).show()
+                        }
+                    },
                 )
             }
         }

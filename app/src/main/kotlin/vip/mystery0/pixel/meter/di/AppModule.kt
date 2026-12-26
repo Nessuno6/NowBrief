@@ -17,7 +17,6 @@ import com.kakao.taxi.data.repository.NowBriefRepository
 import com.kakao.taxi.data.repository.SamsungHealthDataRepository
 import com.kakao.taxi.data.repository.dataStore
 import com.kakao.taxi.data.source.impl.SpeedDataSource
-import com.kakao.taxi.media.MediaAccountsManager
 import com.kakao.taxi.service.NotificationHelper
 import com.kakao.taxi.si.SystemIntelligenceClient
 import com.kakao.taxi.ui.overlay.OverlayWindow
@@ -32,13 +31,12 @@ val appModule = module {
     single { AiCoreBriefEngine() }
     single { SystemIntelligenceClient(androidContext()) }
     single { BesBatteryClient(androidContext()) }
-    single { MediaAccountsManager(androidContext(), get()) }
-    single { BriefTelemetryCollector(androidContext(), get(), get(), get(), get()) }
+    single { BriefTelemetryCollector(androidContext(), get(), get(), get()) }
     single { NetworkRepository(get(), get()) }
     single { HealthConnectRepository(androidContext()) }
     single { SamsungHealthDataRepository(androidContext()) }
     single { HealthAggregator(androidContext(), get(), get(), get()) }
-    single { NowBriefRepository(androidContext(), get(), get(), get(), get(), get(), get()) }
+    single { NowBriefRepository(androidContext(), get(), get(), get(), get(), get()) }
 
     factory { NotificationHelper(androidContext()) }
     factory { OverlayWindow(androidContext(), get()) }

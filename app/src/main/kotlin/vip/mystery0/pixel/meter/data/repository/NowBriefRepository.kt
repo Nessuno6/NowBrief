@@ -11,7 +11,6 @@ import androidx.core.content.ContextCompat
 import com.kakao.taxi.ai.AiCoreBriefEngine
 import com.kakao.taxi.ai.AiCoreStatus
 import com.kakao.taxi.data.model.*
-import com.kakao.taxi.media.MediaAccountsManager
 import com.kakao.taxi.si.SystemIntelligenceClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -37,7 +36,6 @@ class NowBriefRepository(
     private val siClient: SystemIntelligenceClient,
     private val telemetryCollector: BriefTelemetryCollector,
     private val healthAggregator: HealthAggregator,
-    private val mediaAccounts: MediaAccountsManager,
 ) {
     companion object {
         private const val TAG = "NowBriefRepository"
@@ -240,15 +238,15 @@ class NowBriefRepository(
         return news
     }
 
-    /** Fast media-only refresh used right after connecting/updating Spotify or YouTube. */
+    /** Fast media-only refresh pulling personalized Spotify & YouTube picks from System Intelligence. */
     suspend fun refreshMediaOnly() {
         val current = _briefState.value
         val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-        val spotifyPick = withTimeoutOrNull(6_000L) {
-            mediaAccounts.fetchPersonalizedSpotifyPick(hour, current.siSnapshot)
+        val spotifyPick = withTimeoutOrNull(8_000L) {
+            siClient.fetchPersonalizedSpotifyPick(hour)
         }
-        val youtubePicks = withTimeoutOrNull(7_000L) {
-            mediaAccounts.fetchPersonalizedYouTubePicks(maxResults = 3)
+        val youtubePicks = withTimeoutOrNull(8_000L) {
+            siClient.fetchPersonalizedYouTubePicks(limit = 3)
         }.orEmpty()
 
         val updatedMusic = spotifyPick ?: current.summary.music
@@ -1127,8 +1125,8 @@ JSON keys: quote, musicTitle, musicArtist, musicMoodTags (array of 2 words), mus
             maxOutputTokens = 320,
         )
 
-        val personalizedMusic = withTimeoutOrNull(6_000L) {
-            mediaAccounts.fetchPersonalizedSpotifyPick(hour, siSnap)
+        val personalizedMusic = withTimeoutOrNull(8_000L) {
+            siClient.fetchPersonalizedSpotifyPick(hour)
         }
 
         val fallback = buildDeterministicFallbackSummary(weather, news, siSnap, hour)
