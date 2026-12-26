@@ -22,7 +22,9 @@ jobs:
         run: |
           RAW_TAG="${GITHUB_REF_NAME}"
           VERSION="${RAW_TAG#v}"
-          CODE=$(git rev-list --count HEAD)
+          GRADLE_CODE=$(grep -Eo 'versionCode\s*=\s*[0-9]+' app/build.gradle.kts | grep -Eo '[0-9]+' | head -n1)
+          GIT_CODE=$(git rev-list --count HEAD)
+          CODE=$(( GRADLE_CODE > GIT_CODE ? GRADLE_CODE : GIT_CODE ))
           IS_PRE=false
           if [[ "$VERSION" == *-* ]]; then IS_PRE=true; fi
           echo "version=$VERSION" >> $GITHUB_OUTPUT
