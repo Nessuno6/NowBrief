@@ -48,6 +48,8 @@ data class MusicRecommendation(
     val reason: String,
     val spotifyUri: String = "",
     val spotifyWebUrl: String = "",
+    val isPersonalized: Boolean = false,
+    val sourceLabel: String = "",
 )
 
 data class DailyFocus(

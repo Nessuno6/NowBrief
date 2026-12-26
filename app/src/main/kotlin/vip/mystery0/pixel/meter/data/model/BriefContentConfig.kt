@@ -103,6 +103,11 @@ data class YouTubePick(
     val title: String,
     val channel: String,
     val query: String,
+    val videoId: String = "",
+    val videoUrl: String = "",
+    val thumbnailUrl: String? = null,
+    val publishedAt: String = "",
+    val isPersonalized: Boolean = false,
 )
 
 enum class BesConnectionStatus {

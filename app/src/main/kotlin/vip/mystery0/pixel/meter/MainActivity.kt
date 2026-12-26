@@ -1,5 +1,6 @@
 package com.kakao.taxi
 
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
@@ -12,12 +13,15 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import com.kakao.taxi.bes.BesBatteryClient
 import com.kakao.taxi.data.repository.DataStoreRepository
 import com.kakao.taxi.data.repository.HealthAggregator
 import com.kakao.taxi.data.repository.HealthConnectRepository
 import com.kakao.taxi.data.repository.NowBriefRepository
 import com.kakao.taxi.data.repository.SamsungHealthDataRepository
+import com.kakao.taxi.media.MediaAccountsManager
 import com.kakao.taxi.oneui.OneUiTheme
 import com.kakao.taxi.si.SystemIntelligenceClient
 import com.kakao.taxi.ui.MainViewModel
@@ -33,6 +37,9 @@ class MainActivity : ComponentActivity() {
     private val dataStoreRepository: DataStoreRepository by inject()
     private val siClient: SystemIntelligenceClient by inject()
     private val besClient: BesBatteryClient by inject()
+    private val mediaAccountsManager: MediaAccountsManager by inject()
+
+    private var requestedTab by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -40,6 +47,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
+        requestedTab = intent?.getIntExtra(EXTRA_INITIAL_TAB, 0) ?: 0
         enableHighRefreshRate()
         configureTabletWallpaperBlur()
 
@@ -56,11 +64,19 @@ class MainActivity : ComponentActivity() {
                     dataStoreRepo = dataStoreRepository,
                     siClient = siClient,
                     besClient = besClient,
-                    initialTab = intent?.getIntExtra(EXTRA_INITIAL_TAB, 0) ?: 0,
+                    mediaAccountsManager = mediaAccountsManager,
+                    initialTab = requestedTab,
                     onDismissTabletSheet = { finish() },
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val tab = intent.getIntExtra(EXTRA_INITIAL_TAB, -1)
+        if (tab >= 0) requestedTab = tab
     }
 
     private fun configureTabletWallpaperBlur() {

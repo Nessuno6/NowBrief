@@ -136,6 +136,22 @@ class DataStoreRepository(private val dataStore: DataStore<Preferences>) {
         val KEY_NEWS_INTEREST_TOPICS = stringSetPreferencesKey("key_news_interest_topics")
         val KEY_NEWS_INTEREST_CUSTOMIZED = booleanPreferencesKey("key_news_interest_customized")
         val KEY_NEWS_CUSTOM_TOPICS = stringPreferencesKey("key_news_custom_topics")
+
+        // Spotify & YouTube OAuth PKCE tokens + manual taste/channel personalization
+        val KEY_SPOTIFY_CLIENT_ID = stringPreferencesKey("key_spotify_client_id")
+        val KEY_SPOTIFY_ACCESS_TOKEN = stringPreferencesKey("key_spotify_access_token")
+        val KEY_SPOTIFY_REFRESH_TOKEN = stringPreferencesKey("key_spotify_refresh_token")
+        val KEY_SPOTIFY_EXPIRES_AT = longPreferencesKey("key_spotify_expires_at")
+        val KEY_SPOTIFY_DISPLAY_NAME = stringPreferencesKey("key_spotify_display_name")
+        val KEY_SPOTIFY_FAV_ARTISTS = stringPreferencesKey("key_spotify_fav_artists")
+        val KEY_SPOTIFY_FAV_PLAYLISTS = stringPreferencesKey("key_spotify_fav_playlists")
+
+        val KEY_YOUTUBE_CLIENT_ID = stringPreferencesKey("key_youtube_client_id")
+        val KEY_YOUTUBE_ACCESS_TOKEN = stringPreferencesKey("key_youtube_access_token")
+        val KEY_YOUTUBE_REFRESH_TOKEN = stringPreferencesKey("key_youtube_refresh_token")
+        val KEY_YOUTUBE_EXPIRES_AT = longPreferencesKey("key_youtube_expires_at")
+        val KEY_YOUTUBE_CHANNEL_TITLE = stringPreferencesKey("key_youtube_channel_title")
+        val KEY_YOUTUBE_CHANNELS = stringPreferencesKey("key_youtube_channels")
     }
 
     val isLiveUpdateEnabled: Flow<Boolean> = dataStore.data
@@ -1104,6 +1120,174 @@ class DataStoreRepository(private val dataStore: DataStore<Preferences>) {
     private fun serializeStringList(items: List<String>): String {
         val arr = JSONArray()
         items.forEach { arr.put(it) }
+        return arr.toString()
+    }
+
+    // ── Spotify & YouTube Accounts (OAuth PKCE + Taste/Channels) ─────────
+
+    val mediaAccounts: Flow<com.kakao.taxi.data.model.MediaAccountsState> = dataStore.data.map { prefs ->
+        val spotify = com.kakao.taxi.data.model.SpotifyAccountState(
+            clientId = prefs[KEY_SPOTIFY_CLIENT_ID].orEmpty(),
+            accessToken = prefs[KEY_SPOTIFY_ACCESS_TOKEN].orEmpty(),
+            refreshToken = prefs[KEY_SPOTIFY_REFRESH_TOKEN].orEmpty(),
+            expiresAtMs = prefs[KEY_SPOTIFY_EXPIRES_AT] ?: 0L,
+            displayName = prefs[KEY_SPOTIFY_DISPLAY_NAME].orEmpty(),
+            favoriteArtists = parseStringList(prefs[KEY_SPOTIFY_FAV_ARTISTS].orEmpty()),
+            favoritePlaylists = parseStringList(prefs[KEY_SPOTIFY_FAV_PLAYLISTS].orEmpty()),
+        )
+        val youtube = com.kakao.taxi.data.model.YouTubeAccountState(
+            clientId = prefs[KEY_YOUTUBE_CLIENT_ID].orEmpty(),
+            accessToken = prefs[KEY_YOUTUBE_ACCESS_TOKEN].orEmpty(),
+            refreshToken = prefs[KEY_YOUTUBE_REFRESH_TOKEN].orEmpty(),
+            expiresAtMs = prefs[KEY_YOUTUBE_EXPIRES_AT] ?: 0L,
+            channelTitle = prefs[KEY_YOUTUBE_CHANNEL_TITLE].orEmpty(),
+            channels = parseYouTubeChannels(prefs[KEY_YOUTUBE_CHANNELS].orEmpty()),
+        )
+        com.kakao.taxi.data.model.MediaAccountsState(spotify = spotify, youtube = youtube)
+    }
+
+    suspend fun setSpotifyClientId(clientId: String) {
+        dataStore.edit { p -> p[KEY_SPOTIFY_CLIENT_ID] = clientId.trim() }
+    }
+
+    suspend fun saveSpotifyTokens(
+        accessToken: String,
+        refreshToken: String?,
+        expiresAtMs: Long,
+        displayName: String? = null,
+    ) {
+        dataStore.edit { p ->
+            p[KEY_SPOTIFY_ACCESS_TOKEN] = accessToken
+            if (!refreshToken.isNullOrBlank()) p[KEY_SPOTIFY_REFRESH_TOKEN] = refreshToken
+            p[KEY_SPOTIFY_EXPIRES_AT] = expiresAtMs
+            if (!displayName.isNullOrBlank()) p[KEY_SPOTIFY_DISPLAY_NAME] = displayName
+        }
+    }
+
+    suspend fun disconnectSpotify() {
+        dataStore.edit { p ->
+            p.remove(KEY_SPOTIFY_ACCESS_TOKEN)
+            p.remove(KEY_SPOTIFY_REFRESH_TOKEN)
+            p.remove(KEY_SPOTIFY_EXPIRES_AT)
+            p.remove(KEY_SPOTIFY_DISPLAY_NAME)
+        }
+    }
+
+    suspend fun addSpotifyFavoriteArtist(artist: String) {
+        val clean = artist.trim().replace(Regex("\\s+"), " ").take(50)
+        if (clean.isBlank()) return
+        dataStore.edit { p ->
+            val list = parseStringList(p[KEY_SPOTIFY_FAV_ARTISTS].orEmpty()).toMutableList()
+            if (list.none { it.equals(clean, ignoreCase = true) }) list.add(0, clean)
+            p[KEY_SPOTIFY_FAV_ARTISTS] = serializeStringList(list.take(20))
+        }
+    }
+
+    suspend fun removeSpotifyFavoriteArtist(artist: String) {
+        dataStore.edit { p ->
+            val list = parseStringList(p[KEY_SPOTIFY_FAV_ARTISTS].orEmpty())
+                .filterNot { it.equals(artist, ignoreCase = true) }
+            p[KEY_SPOTIFY_FAV_ARTISTS] = serializeStringList(list)
+        }
+    }
+
+    suspend fun addSpotifyFavoritePlaylist(url: String) {
+        val clean = url.trim().take(200)
+        if (clean.isBlank()) return
+        dataStore.edit { p ->
+            val list = parseStringList(p[KEY_SPOTIFY_FAV_PLAYLISTS].orEmpty()).toMutableList()
+            if (list.none { it.equals(clean, ignoreCase = true) }) list.add(0, clean)
+            p[KEY_SPOTIFY_FAV_PLAYLISTS] = serializeStringList(list.take(10))
+        }
+    }
+
+    suspend fun removeSpotifyFavoritePlaylist(url: String) {
+        dataStore.edit { p ->
+            val list = parseStringList(p[KEY_SPOTIFY_FAV_PLAYLISTS].orEmpty())
+                .filterNot { it.equals(url, ignoreCase = true) }
+            p[KEY_SPOTIFY_FAV_PLAYLISTS] = serializeStringList(list)
+        }
+    }
+
+    suspend fun setYouTubeClientId(clientId: String) {
+        dataStore.edit { p -> p[KEY_YOUTUBE_CLIENT_ID] = clientId.trim() }
+    }
+
+    suspend fun saveYouTubeTokens(
+        accessToken: String,
+        refreshToken: String?,
+        expiresAtMs: Long,
+        channelTitle: String? = null,
+    ) {
+        dataStore.edit { p ->
+            p[KEY_YOUTUBE_ACCESS_TOKEN] = accessToken
+            if (!refreshToken.isNullOrBlank()) p[KEY_YOUTUBE_REFRESH_TOKEN] = refreshToken
+            p[KEY_YOUTUBE_EXPIRES_AT] = expiresAtMs
+            if (!channelTitle.isNullOrBlank()) p[KEY_YOUTUBE_CHANNEL_TITLE] = channelTitle
+        }
+    }
+
+    suspend fun mergeYouTubeChannels(newChannels: List<com.kakao.taxi.data.model.YouTubeChannelRef>, replaceOAuth: Boolean = false) {
+        dataStore.edit { p ->
+            val existing = parseYouTubeChannels(p[KEY_YOUTUBE_CHANNELS].orEmpty())
+            val kept = if (replaceOAuth) existing.filterNot { it.fromOAuth } else existing
+            val merged = (newChannels + kept)
+                .distinctBy { it.channelId }
+                .take(30)
+            p[KEY_YOUTUBE_CHANNELS] = serializeYouTubeChannels(merged)
+        }
+    }
+
+    suspend fun removeYouTubeChannel(channelId: String) {
+        dataStore.edit { p ->
+            val kept = parseYouTubeChannels(p[KEY_YOUTUBE_CHANNELS].orEmpty())
+                .filterNot { it.channelId == channelId }
+            p[KEY_YOUTUBE_CHANNELS] = serializeYouTubeChannels(kept)
+        }
+    }
+
+    suspend fun disconnectYouTube() {
+        dataStore.edit { p ->
+            p.remove(KEY_YOUTUBE_ACCESS_TOKEN)
+            p.remove(KEY_YOUTUBE_REFRESH_TOKEN)
+            p.remove(KEY_YOUTUBE_EXPIRES_AT)
+            p.remove(KEY_YOUTUBE_CHANNEL_TITLE)
+            val manualOnly = parseYouTubeChannels(p[KEY_YOUTUBE_CHANNELS].orEmpty()).filterNot { it.fromOAuth }
+            p[KEY_YOUTUBE_CHANNELS] = serializeYouTubeChannels(manualOnly)
+        }
+    }
+
+    private fun parseYouTubeChannels(raw: String): List<com.kakao.taxi.data.model.YouTubeChannelRef> {
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val id = o.optString("id", "").trim()
+                val title = o.optString("title", "").trim()
+                if (id.isBlank()) return@mapNotNull null
+                com.kakao.taxi.data.model.YouTubeChannelRef(
+                    channelId = id,
+                    title = title.ifBlank { id },
+                    handle = o.optString("handle", ""),
+                    fromOAuth = o.optBoolean("oauth", false),
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun serializeYouTubeChannels(channels: List<com.kakao.taxi.data.model.YouTubeChannelRef>): String {
+        val arr = JSONArray()
+        channels.forEach { ch ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", ch.channelId)
+                    put("title", ch.title)
+                    if (ch.handle.isNotBlank()) put("handle", ch.handle)
+                    if (ch.fromOAuth) put("oauth", true)
+                }
+            )
+        }
         return arr.toString()
     }
 

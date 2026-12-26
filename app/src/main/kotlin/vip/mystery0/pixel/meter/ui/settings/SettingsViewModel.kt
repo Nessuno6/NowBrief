@@ -21,6 +21,7 @@ import com.kakao.taxi.data.model.SystemIntelligenceSnapshot
 import com.kakao.taxi.data.repository.DataStoreRepository
 import com.kakao.taxi.data.repository.NetworkRepository
 import com.kakao.taxi.data.repository.NowBriefRepository
+import com.kakao.taxi.media.MediaAccountsManager
 import com.kakao.taxi.si.SystemIntelligenceClient
 import com.kakao.taxi.updater.GitHubUpdater
 import android.os.PowerManager as AndroidPowerManager
@@ -35,6 +36,7 @@ class SettingsViewModel(
     private val siClient: SystemIntelligenceClient by inject()
     private val besClient: BesBatteryClient by inject()
     private val briefRepository: NowBriefRepository by inject()
+    val mediaAccountsManager: MediaAccountsManager by inject()
 
     val aiCoreStatus = aiCoreEngine.status
     val siSnapshot = MutableStateFlow(SystemIntelligenceSnapshot())
@@ -111,6 +113,48 @@ class SettingsViewModel(
 
     fun refreshNewsOnly() {
         viewModelScope.launch { briefRepository.refreshNewsOnly() }
+    }
+
+    val mediaAccounts = dataStoreRepo.mediaAccounts
+
+    fun setSpotifyClientId(id: String) {
+        viewModelScope.launch { dataStoreRepo.setSpotifyClientId(id) }
+    }
+
+    fun disconnectSpotify() {
+        viewModelScope.launch { dataStoreRepo.disconnectSpotify() }
+    }
+
+    fun addSpotifyFavoriteArtist(artist: String) {
+        viewModelScope.launch { dataStoreRepo.addSpotifyFavoriteArtist(artist) }
+    }
+
+    fun removeSpotifyFavoriteArtist(artist: String) {
+        viewModelScope.launch { dataStoreRepo.removeSpotifyFavoriteArtist(artist) }
+    }
+
+    fun addSpotifyFavoritePlaylist(url: String) {
+        viewModelScope.launch { dataStoreRepo.addSpotifyFavoritePlaylist(url) }
+    }
+
+    fun removeSpotifyFavoritePlaylist(url: String) {
+        viewModelScope.launch { dataStoreRepo.removeSpotifyFavoritePlaylist(url) }
+    }
+
+    fun setYouTubeClientId(id: String) {
+        viewModelScope.launch { dataStoreRepo.setYouTubeClientId(id) }
+    }
+
+    fun disconnectYouTube() {
+        viewModelScope.launch { dataStoreRepo.disconnectYouTube() }
+    }
+
+    fun removeYouTubeChannel(channelId: String) {
+        viewModelScope.launch { dataStoreRepo.removeYouTubeChannel(channelId) }
+    }
+
+    fun refreshMediaOnly() {
+        viewModelScope.launch { briefRepository.refreshMediaOnly() }
     }
 
     fun setBriefCategoryEnabled(key: String, enabled: Boolean) {

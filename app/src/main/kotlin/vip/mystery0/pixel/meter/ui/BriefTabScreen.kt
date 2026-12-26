@@ -115,9 +115,10 @@ data class BriefCardActions(
     val onAddTaskClick: () -> Unit,
     val onOpenArticle: (NewsArticle) -> Unit,
     val onOpenMaps: (String) -> Unit,
-    val onOpenYouTubeSearch: (String) -> Unit,
+    val onOpenYouTubePick: (YouTubePick) -> Unit,
     val onCopyNanoBananaPrompt: (String) -> Unit,
     val onOpenSpotify: (MusicRecommendation) -> Unit,
+    val onOpenMediaAccounts: () -> Unit,
     val onOpenCustomAction: (String) -> Unit,
     val onDismissForToday: (String) -> Unit,
 )
@@ -254,10 +255,18 @@ fun RelevantBriefBlock(
                 HeadlinesBriefCard(state = state, onOpenArticle = actions.onOpenArticle, onOpenAllNews = actions.onOpenNewsDetail)
             }
             is RelevantBriefCard.Music -> {
-                SpotifyMusicBriefCard(state = state, onOpenSpotify = actions.onOpenSpotify)
+                SpotifyMusicBriefCard(
+                    state = state,
+                    onOpenSpotify = actions.onOpenSpotify,
+                    onOpenMediaAccounts = actions.onOpenMediaAccounts,
+                )
             }
             is RelevantBriefCard.YouTube -> {
-                YouTubeBriefCard(picks = state.telemetry.youtubePicks, onSelectPick = { actions.onOpenYouTubeSearch(it.query) })
+                YouTubeBriefCard(
+                    picks = state.telemetry.youtubePicks,
+                    onSelectPick = actions.onOpenYouTubePick,
+                    onOpenMediaAccounts = actions.onOpenMediaAccounts,
+                )
             }
             is RelevantBriefCard.NanoBanana -> {
                 NanoBananaBriefCard(prompt = state.telemetry.nanoBananaPrompt, onCopyPrompt = { actions.onCopyNanoBananaPrompt(state.telemetry.nanoBananaPrompt) })
@@ -1516,6 +1525,7 @@ private fun SpotifyBrandBadge(sizeDp: Int = 24) {
 private fun SpotifyMusicBriefCard(
     state: BriefState,
     onOpenSpotify: (MusicRecommendation) -> Unit,
+    onOpenMediaAccounts: () -> Unit,
 ) {
     val c = OneUi.colors
     val music = state.summary.music ?: return
@@ -1528,7 +1538,24 @@ private fun SpotifyMusicBriefCard(
                     SpotifyBrandBadge(sizeDp = 22)
                     Text("Spotify", style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = c.onSurface)
                 }
-                CardCornerActionDot(onClick = { onOpenSpotify(music) })
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!music.isPersonalized) {
+                        Box(
+                            Modifier
+                                .clip(CircleShape)
+                                .background(c.accent.copy(alpha = 0.12f))
+                                .recoilClickable(RecoilKind.Button, CircleShape, onClick = onOpenMediaAccounts)
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                        ) {
+                            Text(
+                                "Connect",
+                                style = OneUi.type.caption.copy(fontWeight = FontWeight.SemiBold),
+                                color = c.accent,
+                            )
+                        }
+                    }
+                    CardCornerActionDot(onClick = { onOpenSpotify(music) })
+                }
             }
 
             Row(
@@ -1569,8 +1596,9 @@ private fun SpotifyMusicBriefCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    val subtitleMeta = music.sourceLabel.ifBlank { music.mood }
                     Text(
-                        "${music.mood} · Play on Spotify ↗",
+                        "$subtitleMeta · Play on Spotify ↗",
                         style = OneUi.type.caption.copy(fontWeight = FontWeight.SemiBold),
                         color = Color(0xFF1DB954),
                         maxLines = 1,
@@ -1583,24 +1611,75 @@ private fun SpotifyMusicBriefCard(
 
 // ─── YOUTUBE ──────────────────────────────────────────────────────────
 @Composable
-private fun YouTubeBriefCard(picks: List<YouTubePick>, onSelectPick: (YouTubePick) -> Unit) {
+private fun YouTubeBriefCard(
+    picks: List<YouTubePick>,
+    onSelectPick: (YouTubePick) -> Unit,
+    onOpenMediaAccounts: () -> Unit,
+) {
     val c = OneUi.colors
+    val isPersonalized = picks.any { it.isPersonalized }
     FrostedBriefCard {
         Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("YouTube", style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = c.onSurface)
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("YouTube", style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = c.onSurface)
+                Box(
+                    Modifier
+                        .clip(CircleShape)
+                        .background(if (isPersonalized) c.surfaceContainer else c.accent.copy(alpha = 0.12f))
+                        .recoilClickable(RecoilKind.Button, CircleShape, onClick = onOpenMediaAccounts)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                ) {
+                    Text(
+                        text = if (isPersonalized) "Channels" else "Connect",
+                        style = OneUi.type.caption.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (isPersonalized) c.onSurfaceVariant else c.accent,
+                    )
+                }
+            }
             picks.forEachIndexed { idx, pick ->
                 if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = c.divider)
+                val thumbBmp = rememberRemoteBitmap(pick.thumbnailUrl)
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).recoilClickable(RecoilKind.List, RoundedCornerShape(12.dp)) { onSelectPick(pick) }.padding(vertical = 4.dp),
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .recoilClickable(RecoilKind.List, RoundedCornerShape(12.dp)) { onSelectPick(pick) }
+                        .padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Box(Modifier.size(34.dp).clip(CircleShape).background(OneUiGray.G01), contentAlignment = Alignment.Center) {
-                        Icon(painterResource(R.drawable.nb_cat_youtube), null, tint = Color.Unspecified, modifier = Modifier.size(22.dp))
+                    if (thumbBmp != null) {
+                        Image(
+                            bitmap = thumbBmp.asImageBitmap(),
+                            contentDescription = pick.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .width(84.dp)
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(12.dp)),
+                        )
+                    } else {
+                        Box(Modifier.size(34.dp).clip(CircleShape).background(OneUiGray.G01), contentAlignment = Alignment.Center) {
+                            Icon(painterResource(R.drawable.nb_cat_youtube), null, tint = Color.Unspecified, modifier = Modifier.size(22.dp))
+                        }
                     }
-                    Column(Modifier.weight(1f)) {
-                        Text(pick.title, style = OneUi.type.body.copy(fontWeight = FontWeight.Medium), color = c.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(pick.channel, style = OneUi.type.caption, color = c.onSurfaceVariant)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            pick.title,
+                            style = OneUi.type.body.copy(fontWeight = FontWeight.Medium),
+                            color = c.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val meta = buildString {
+                            append(pick.channel)
+                            if (pick.publishedAt.isNotBlank()) append(" · ${pick.publishedAt}")
+                        }
+                        Text(meta, style = OneUi.type.caption, color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }

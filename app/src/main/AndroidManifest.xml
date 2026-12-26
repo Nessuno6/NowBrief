@@ -128,6 +128,32 @@
             android:label="@string/title_settings"
             android:theme="@style/Theme.NowbarMeter" />
 
+        <!-- OAuth 2.0 PKCE redirect receiver for Spotify & YouTube sign-in -->
+        <activity
+            android:name=".media.OAuthRedirectActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="nowbrief"
+                    android:host="callback"
+                    android:pathPrefix="/spotify" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="com.kakao.taxi"
+                    android:pathPrefix="/oauth2redirect" />
+            </intent-filter>
+        </activity>
+
         <activity
             android:name=".widget.NowBriefWidgetConfigActivity"
             android:exported="true"

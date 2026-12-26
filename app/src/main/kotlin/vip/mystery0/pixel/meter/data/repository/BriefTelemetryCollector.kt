@@ -28,6 +28,7 @@ import com.kakao.taxi.data.model.BriefExtendedTelemetry
 import com.kakao.taxi.data.model.DailyScreenMinutes
 import com.kakao.taxi.data.model.DeviceManagementSnapshot
 import com.kakao.taxi.data.model.DigitalWellbeingSnapshot
+import com.kakao.taxi.data.model.NewsInterestsConfig
 import com.kakao.taxi.data.model.NextAlarmSnapshot
 import com.kakao.taxi.data.model.SiConnectionStatus
 import com.kakao.taxi.data.model.SiContextItem
@@ -35,8 +36,10 @@ import com.kakao.taxi.data.model.SystemIntelligenceSnapshot
 import com.kakao.taxi.data.model.WeatherData
 import com.kakao.taxi.data.model.WearableBatteryItem
 import com.kakao.taxi.data.model.YouTubePick
+import com.kakao.taxi.media.MediaAccountsManager
 import com.kakao.taxi.si.SystemIntelligenceClient
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.util.Calendar
 
@@ -55,6 +58,7 @@ class BriefTelemetryCollector(
     private val siClient: SystemIntelligenceClient,
     private val besClient: BesBatteryClient,
     private val dataStore: DataStoreRepository,
+    private val mediaAccounts: MediaAccountsManager,
 ) {
     suspend fun collect(
         siSnap: SystemIntelligenceSnapshot,
@@ -447,15 +451,29 @@ class BriefTelemetryCollector(
         )
     }
 
-    private fun buildYouTubePicks(hour: Int, weather: WeatherData, siSnap: SystemIntelligenceSnapshot): List<YouTubePick> {
+    private suspend fun buildYouTubePicks(hour: Int, weather: WeatherData, siSnap: SystemIntelligenceSnapshot): List<YouTubePick> {
+        // 1. Primary: real latest uploads from user's connected YouTube subscriptions / followed channels
+        val personalized = runCatching { mediaAccounts.fetchPersonalizedYouTubePicks(maxResults = 3) }
+            .getOrDefault(emptyList())
+        if (personalized.isNotEmpty()) {
+            return personalized
+        }
+
+        // 2. Fallback: align with user's custom News interests or System Intelligence context
+        val picks = mutableListOf<YouTubePick>()
+        val customInterests = runCatching { dataStore.newsInterests.first() }
+            .getOrDefault(NewsInterestsConfig())
+            .customTopics
+        customInterests.take(2).forEach { topic ->
+            picks.add(YouTubePick("Latest on $topic", "From your interests", "$topic latest"))
+        }
+
         val dynamicTopic = siSnap.recentFiles
             .plus(siSnap.calendarEvents)
             .mapNotNull { it.tags.split(",").firstOrNull()?.trim() }
             .firstOrNull { it.length in 4..24 && !it.equals("calendar", true) && !it.equals("file", true) }
-
-        val picks = mutableListOf<YouTubePick>()
         if (!dynamicTopic.isNullOrBlank()) {
-            picks.add(YouTubePick("Explore $dynamicTopic", "Based on your interests", "$dynamicTopic overview"))
+            picks.add(YouTubePick("Explore $dynamicTopic", "Based on your context", "$dynamicTopic overview"))
         }
         when {
             hour < 12 -> {

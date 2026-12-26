@@ -975,15 +975,20 @@ object BriefRelevanceEngine {
             }
         }
 
-        // ── 17. Music & Podcasts (Monday week-start, Morning, Evening, or Afternoon/Night when audio connected) ──
+        // ── 17. Music & Podcasts (Personalized Spotify shows across daytime; generic shows Morning/Evening/Audio) ──
         if (isOn(BriefCategory.MUSIC_PODCASTS) && state.summary.music != null) {
+            val music = state.summary.music
             val audioConnected = state.telemetry.hasActiveAudioAccessory
             val showMusic = when (moment) {
                 BriefMoment.MORNING, BriefMoment.EVENING -> true
-                BriefMoment.AFTERNOON, BriefMoment.NIGHT -> audioConnected
+                BriefMoment.AFTERNOON -> audioConnected || music.isPersonalized
+                BriefMoment.NIGHT -> audioConnected
             }
             if (showMusic) {
                 val lead = when {
+                    music.isPersonalized && moment == BriefMoment.MORNING -> "From your Spotify to start the day."
+                    music.isPersonalized && moment == BriefMoment.AFTERNOON -> "A pick from your Spotify."
+                    music.isPersonalized -> "From your Spotify for tonight."
                     isMonday && moment == BriefMoment.MORNING -> "Start your week with this playlist."
                     moment == BriefMoment.MORNING -> "Start your day with this track."
                     moment == BriefMoment.AFTERNOON -> "Focus audio while your headphones are connected."
@@ -991,6 +996,7 @@ object BriefRelevanceEngine {
                     else -> "Unwind with this evening pick."
                 }
                 val score = when {
+                    music.isPersonalized -> 48
                     isMonday && moment == BriefMoment.MORNING -> 46
                     audioConnected -> 44
                     moment == BriefMoment.NIGHT -> 30
@@ -1000,18 +1006,23 @@ object BriefRelevanceEngine {
             }
         }
 
-        // ── 18. YouTube (Evening unwind OR Weekend daytime; suppressed if YouTube screen time >= 90m) ──
+        // ── 18. YouTube (Personalized subscribed channels show daytime too; generic Evening/Weekend; capped at 90m) ──
         if (isOn(BriefCategory.YOUTUBE) && state.telemetry.youtubePicks.isNotEmpty()) {
             val overYouTubeLimit = state.telemetry.wellbeing.youtubeMinutesToday >= 90L
-            val rightMoment = moment == BriefMoment.EVENING ||
+            val hasPersonalized = state.telemetry.youtubePicks.any { it.isPersonalized }
+            val rightMoment = hasPersonalized ||
+                moment == BriefMoment.EVENING ||
                 (isWeekend && (moment == BriefMoment.MORNING || moment == BriefMoment.AFTERNOON))
             if (rightMoment && !overYouTubeLimit) {
-                val lead = if (isWeekend && moment != BriefMoment.EVENING) "Relaxed weekend picks from YouTube."
-                else "Videos picked for this evening."
+                val lead = when {
+                    hasPersonalized -> "New from your YouTube channels."
+                    isWeekend && moment != BriefMoment.EVENING -> "Relaxed weekend picks from YouTube."
+                    else -> "Videos picked for this evening."
+                }
                 candidates.add(
                     RelevantBriefCard.YouTube(
                         leadSentence = lead,
-                        relevanceScore = if (isTablet) 40 else 32,
+                        relevanceScore = if (hasPersonalized) (if (isTablet) 48 else 44) else (if (isTablet) 40 else 32),
                     )
                 )
             }
